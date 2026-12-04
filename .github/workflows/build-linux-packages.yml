@@ -8,6 +8,8 @@ on:
       - "flutter/**"
       - "shared/**"
       - "scripts/package_linux.py"
+      - "scripts/prepare_linux_python_runtime.py"
+      - "scripts/prepare_catpaw_runtime.py"
       - ".github/workflows/build-linux-packages.yml"
   push:
     branches: [main]
@@ -15,6 +17,8 @@ on:
       - "flutter/**"
       - "shared/**"
       - "scripts/package_linux.py"
+      - "scripts/prepare_linux_python_runtime.py"
+      - "scripts/prepare_catpaw_runtime.py"
       - ".github/workflows/build-linux-packages.yml"
 
 permissions:
@@ -47,6 +51,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config \
             libasound2-dev libgtk-3-dev liblzma-dev libmpv-dev libsecret-1-dev
+
+      - name: Cache pinned Python runtime and wheels
+        uses: actions/cache@v4
+        with:
+          path: tools/python-linux-cache
+          key: linux-python-runtime-${{ hashFiles('scripts/prepare_linux_python_runtime.py') }}
+          restore-keys: linux-python-runtime-
+
+      - name: Run Linux Python packaging tests
+        run: python3 -X utf8 scripts/test_linux_python_packaging.py
 
       - name: Install packaging tools
         env:

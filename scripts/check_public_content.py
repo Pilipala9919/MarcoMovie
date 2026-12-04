@@ -154,6 +154,8 @@ EXPERIMENT_HOSTS = {
     'scripts/ios_cpython_transport/README.md': {'requests.readthedocs.io', 'www.rfc-editor.org'},
     'scripts/prepare_windows_python_runtime.py': {'files.pythonhosted.org', 'www.python.org'},
     'scripts/test_windows_python_packaging.py': {'files.pythonhosted.org', 'www.python.org'},
+    'scripts/prepare_linux_python_runtime.py': {'files.pythonhosted.org', 'pypi.tuna.tsinghua.edu.cn', 'mirrors.aliyun.com'},
+    'scripts/test_linux_python_packaging.py': {'files.pythonhosted.org'},
     'flutter/windows_native/marco_webview2_plugin.cpp': {'marco.localhost'},
     '.github/workflows/build-multiplatform.yml': {'gitcode.com'},
 }

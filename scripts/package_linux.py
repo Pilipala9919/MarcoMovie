@@ -243,6 +243,11 @@ def main() -> None:
         help="do not bundle the pinned Node runtime for CatPaw",
     )
     parser.add_argument(
+        "--skip-python",
+        action="store_true",
+        help="do not bundle the pinned CPython runtime for Python sources",
+    )
+    parser.add_argument(
         "--arch-backend",
         choices=("makepkg", "nfpm"),
         default="makepkg",
@@ -297,6 +302,21 @@ def main() -> None:
                 "linux",
                 "--destination",
                 bundle / "data" / "node",
+            ],
+            cwd=ROOT,
+        )
+
+    # Python sources need a CPython runtime with the same pinned wheels as
+    # Windows; Flutter's asset bundling does not carry it either.
+    if not args.skip_python:
+        run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                ROOT / "scripts" / "prepare_linux_python_runtime.py",
+                "--destination",
+                bundle / "data" / "python",
             ],
             cwd=ROOT,
         )
