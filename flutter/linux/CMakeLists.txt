@@ -5,8 +5,7 @@ project(runner LANGUAGES CXX)
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "marco_movie")
-# The unique GTK application identifier for this application. See:
-# https://wiki.gnome.org/HowDoI/ChooseApplicationID
+# The unique GTK application identifier for this application.
 set(APPLICATION_ID "com.pilipala.marcomovie")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
