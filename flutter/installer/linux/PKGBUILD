@@ -1,0 +1,25 @@
+# Maintainer: Marco Movie maintainers
+# Built by scripts/package_linux.py; the source tarball is generated from the
+# Flutter Linux release bundle, so there is no remote source to download.
+pkgname=marco-movie
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="Marco Movie cross-platform media player"
+arch=('x86_64')
+url="https://github.com/Pilipala9919/MarcoMovie"
+license=('GPL-3.0-only')
+depends=('gtk3' 'mpv' 'libsecret')
+options=('!strip')
+source=("marco-movie-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -d "$pkgdir/opt/marco-movie"
+  cp -a "$srcdir/marco-movie-${pkgver}/bundle/." "$pkgdir/opt/marco-movie/"
+  install -Dm755 "$srcdir/marco-movie-${pkgver}/marco-movie" \
+    "$pkgdir/usr/bin/marco-movie"
+  install -Dm644 "$srcdir/marco-movie-${pkgver}/marco-movie.desktop" \
+    "$pkgdir/usr/share/applications/marco-movie.desktop"
+  install -Dm644 "$srcdir/marco-movie-${pkgver}/marco-movie.png" \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/marco-movie.png"
+}

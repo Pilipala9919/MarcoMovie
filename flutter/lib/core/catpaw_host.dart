@@ -362,7 +362,9 @@ class CatPawHost {
           executable ??
           (Platform.isWindows
               ? '${app.path}/data/node/node.exe'
-              : '${app.parent.path}/Frameworks/node/bin/node');
+              : Platform.isMacOS
+                  ? '${app.parent.path}/Frameworks/node/bin/node'
+                  : '${app.path}/data/node/node');
       if (!await File(node).exists())
         throw StateError('安装包缺少 CatPaw 本机运行组件，请安装完整版本');
       // Do not inherit developer credentials or NODE_OPTIONS into imported user code.

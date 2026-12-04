@@ -18,6 +18,8 @@ ASSETS = {
                     '0da7ff74ef8611328c8212f17943368713a2ad953fb7d89a8c8a0eae87c23207'),
     'macos-x64': ('https://nodejs.org/dist/v22.22.3/node-v22.22.3-darwin-x64.tar.gz',
                   '45830ba752fa0d892c6dcd640946669801293cac820a33591ded40ac075198ec'),
+    'linux': ('https://nodejs.org/dist/v22.22.3/node-v22.22.3-linux-x64.tar.xz',
+              '2e5d13569282d016861fae7c8f935e741693c269101a5bebcf761a5376d1f99f'),
     'ios': ('https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-ios.zip',
             '8c5ca3a0d1e38de7f182a5642593e82593b820efd375a14b3ecafc4bcfee620e'),
     'android': ('https://github.com/Pilipala9919/MarcoMovie/releases/download/android-node-v18.20.4-api23-16kb-r1/marco-node-android.zip',
@@ -72,6 +74,14 @@ def prepare(kind, destination):
         entitlements=destination/'node.entitlements'
         entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.inherit':True}))
         subprocess.run(['codesign','--force','--sign','-','--entitlements',str(entitlements),str(destination/'bin/node')],check=True)
+    elif kind == 'linux':
+        with tarfile.open(archive(kind)) as source:
+            root = 'node-v22.22.3-linux-x64'
+            destination.joinpath('node').write_bytes(
+                source.extractfile(root + '/bin/node').read())
+            destination.joinpath('LICENSE').write_bytes(
+                source.extractfile(root + '/LICENSE').read())
+        (destination/'node').chmod(0o755)
     else:
         path = archive(kind)
         manifest = None
@@ -102,7 +112,7 @@ def prepare(kind, destination):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--platform',choices=['windows','macos','ios','android'],required=True)
+    parser.add_argument('--platform',choices=['windows','macos','linux','ios','android'],required=True)
     parser.add_argument('--destination',type=Path,required=True)
     args=parser.parse_args()
     prepare(args.platform,args.destination)
