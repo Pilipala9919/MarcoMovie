@@ -1,0 +1,85 @@
+name: Build Linux packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "flutter/**"
+      - "shared/**"
+      - "scripts/package_linux.py"
+      - ".github/workflows/build-linux-packages.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-packages:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.3"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: "3.38.9"
+          cache: true
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libmpv-dev libsecret-1-dev
+
+      - name: Install packaging tools
+        env:
+          NFPM_VERSION: v2.49.0
+        run: |
+          tools="$RUNNER_TEMP/linux-packaging-tools"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/${NFPM_VERSION}/nfpm_${NFPM_VERSION#v}_Linux_x86_64.tar.gz"
+          tar -xzf "$tools/nfpm.tar.gz" -C "$tools" nfpm
+          curl -fsSL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tools/runtime-x86_64" \
+            "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
+          chmod +x "$tools/nfpm" "$tools/appimagetool" "$tools/runtime-x86_64"
+
+      - name: Build DEB, RPM, AppImage and Arch packages
+        run: |
+          python3 -X utf8 scripts/package_linux.py \
+            --flutter flutter \
+            --nfpm "$RUNNER_TEMP/linux-packaging-tools/nfpm" \
+            --appimagetool "$RUNNER_TEMP/linux-packaging-tools/appimagetool" \
+            --runtime-file "$RUNNER_TEMP/linux-packaging-tools/runtime-x86_64" \
+            --arch-backend nfpm \
+            --out dist/linux
+
+      - name: Verify packages
+        run: |
+          ls -lh dist/linux
+          test -n "$(ls dist/linux/*.deb)"
+          test -n "$(ls dist/linux/*.rpm)"
+          test -n "$(ls dist/linux/*.AppImage)"
+          test -n "$(ls dist/linux/*.pkg.tar.zst)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marco-movie-linux-x86_64
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.rpm
+            dist/linux/*.AppImage
+            dist/linux/*.pkg.tar.zst
+          if-no-files-found: error
