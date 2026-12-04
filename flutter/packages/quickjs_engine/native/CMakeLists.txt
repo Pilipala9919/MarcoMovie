@@ -45,6 +45,16 @@ if(APPLE)
     INSTALL_NAME_DIR "@rpath"
   )
 elseif(UNIX)
+  # QuickJS exports generic internal names such as js_free(), js_malloc() and
+  # js_realloc(). On ELF, those definitions stay preemptible, so if another
+  # library in the process exports the same name the dynamic loader sends
+  # QuickJS's own internal calls into that library's ABI instead. mpv pulls in
+  # mujs (libmujs.so) on most Linux distributions and mujs defines all three,
+  # which turns the first js_free() into a call into mujs and crashes the
+  # engine. Bind this plugin's function references to its own definitions.
+  set_property(TARGET ${BRIDGE_NAME} APPEND_STRING PROPERTY LINK_FLAGS
+    " -Wl,-Bsymbolic-functions"
+  )
   if(ANDROID)
     find_library(log-lib log)
     target_link_libraries(${BRIDGE_NAME} PRIVATE m ${log-lib})
