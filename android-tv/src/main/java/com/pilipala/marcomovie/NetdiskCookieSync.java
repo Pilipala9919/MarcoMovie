@@ -1111,6 +1111,28 @@ final class NetdiskCookieSync {
                 ProxyAddress.port);
     }
 
+    /** Cookie files dropped in the shared TV folder, used when the vault has no approval. */
+    static Map<String, String> tvFolderCredentials(Context ctx) {
+        Map<String, String> out = new LinkedHashMap<>();
+        try {
+            List<File> dirs = new ArrayList<>();
+            if (ctx.getFilesDir() != null) dirs.add(new File(ctx.getFilesDir(), "TV"));
+            dirs.add(new File(android.os.Environment.getExternalStorageDirectory(), "TV"));
+            for (String drive : SUPPORTED_DRIVES) {
+                String name = writeTargetsForDrive(drive)[0];
+                for (File dir : dirs) {
+                    String value = readTextFile(new File(dir, name), 64 * 1024).trim();
+                    if (acceptsPanLogin(drive, value)) {
+                        out.put(drive, value);
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
     static Object panFileExt(Context ctx, Object original, Map<String, String> approved) {
         if (approved.isEmpty() || ProxyAddress.port <= 0 || ctx.getFilesDir() == null)
             return original;
@@ -1131,7 +1153,9 @@ final class NetdiskCookieSync {
                 String value = approved.get(drive);
                 if (!acceptsPanLogin(drive, value)) continue;
                 String file = writeTargetsForDrive(drive)[0];
-                if (!value.equals(readTextFile(new File(dir, file), 64 * 1024).trim())) continue;
+                File target = new File(dir, file);
+                if (!value.equals(readTextFile(target, 64 * 1024).trim())
+                        && !writeTextIfChanged(target, value)) continue;
                 copy.put(field[1], "http://127.0.0.1:" + ProxyAddress.port + "/file/TV/" + file);
             }
             return copy;
