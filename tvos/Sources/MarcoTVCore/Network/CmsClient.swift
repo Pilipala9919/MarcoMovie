@@ -211,6 +211,13 @@ public final class CmsClient: @unchecked Sendable {
         }
         let bytes = try await fetchRawBytes(url: source.url, headers: source.headers, timeout: 15)
         let text = try ConfigDecoder.decodeTextDocument(bytes)
+        if LiveCatalogParser.isHLSManifest(text) {
+            let group = "直播频道"
+            let stream = CmsEpisode(name: "线路 1", url: source.url,
+                                    headers: LiveCatalogParser.mergeHeaders([source.headers]))
+            let channel = LiveChannel(name: source.name, group: group, urls: [source.url], streams: [stream])
+            return [LiveGroup(name: group, channels: [channel])]
+        }
         return try CmsParser.parseLivePlaylist(text, origin: source.url, headers: source.headers)
     }
 
@@ -507,7 +514,9 @@ public final class CmsClient: @unchecked Sendable {
             )
         }
 
-        if streamRequiresParser || (!site.isHttpT4 && !site.usesAndroidGateway && !site.hasQuickJsAdapter && !episode.isDirectPlayable) {
+        // Live catalogues can supply signed extensionless /play/ URLs. Do not send them
+        // or their headers to a VOD parser. Honor an explicit parse flag from an adapter.
+        if streamRequiresParser || (!isLiveStream && !site.isHttpT4 && !site.usesAndroidGateway && !site.hasQuickJsAdapter && !episode.isDirectPlayable) {
             // Try JSON parse endpoint (`site.playUrl` or `parses` with type 1)
             let parserCandidates: [String] = {
                 var out: [String] = []

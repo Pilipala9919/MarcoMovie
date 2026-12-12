@@ -62,6 +62,7 @@ public struct PlaybackTargetDescriptor: Equatable, Hashable, Sendable {
 public protocol PlaybackEngineAdapterProtocol: AnyObject {
     var activeItemToken: UInt64? { get }
     var hasReadyCurrentItem: Bool { get }
+    var blocksAutomaticRecovery: Bool { get }
     var currentTimeMs: Int { get }
     var durationMs: Int { get }
     var onProgressTick: ((_ token: UInt64, _ positionMs: Int, _ durationMs: Int) -> Void)? { get set }
@@ -74,6 +75,8 @@ public protocol PlaybackEngineAdapterProtocol: AnyObject {
 }
 
 public extension PlaybackEngineAdapterProtocol {
+    var blocksAutomaticRecovery: Bool { false }
+
     var hasReadyCurrentItem: Bool {
         activeItemToken != nil
     }
@@ -167,6 +170,10 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     private var resolveTask: Task<Void, Never>?
     private var pendingReleaseTasks: [UUID: Task<Void, Never>] = [:]
     private var isTornDown: Bool = false
+    // Only advancing media time can replenish this budget, never "item created" or "ready".
+    private var liveRecoveryCount = 0
+    private var liveProgressStartMs: Int?
+    public var isRecoveringLive: Bool { target.isLiveStream && isResolving && liveRecoveryCount > 0 }
 
     public init(
         initialTarget: PlaybackTargetDescriptor,
@@ -369,12 +376,19 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         return false
     }
 
+    /// A remote pause during backoff must also cancel a resolver that has already started.
+    public func cancelLiveRecovery() {
+        guard !isTornDown, isRecoveringLive else { return }
+        cancelPendingAndDetachActiveItem()
+        isResolving = false
+        errorIsPlaybackFailure = true
+        errorMessage = "已停止自动重连，可选择重试或切换线路"
+    }
+
     public func switchLiveChannel(delta: Int) {
         guard !isTornDown, target.isLiveStream else { return }
         let count = target.liveFlatChannels.count
-        guard count > 0 else { return }
-
-        cancelPendingAndDetachActiveItem()
+        guard count > 1, delta % count != 0 else { return }
 
         let nextIdx = (target.liveChannelIndex + delta % count + count) % count
         let nextChannel = target.liveFlatChannels[nextIdx]
@@ -391,7 +405,8 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         next.episodeIndex = 0
         next.initialSeekMs = 0
         target = next
-        beginResolveCurrentTarget()
+        // Publish every remote step immediately, but resolve only the last channel in a burst.
+        beginResolveCurrentTarget(delayNs: 120_000_000)
     }
 
     /// Switches to a specific stream line (`episodeIndex`) on the SAME live TV channel.
@@ -407,8 +422,6 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         if streamIndex == target.episodeIndex && errorMessage == nil && (isResolving || activeLoaded != nil) {
             return false
         }
-
-        cancelPendingAndDetachActiveItem()
 
         var next = target
         next.episodeIndex = streamIndex
@@ -464,6 +477,7 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         guard !isTornDown else { return }
         persistActiveProgressIfBound()
         isTornDown = true
+        onTargetTransition = nil
         resolveTask?.cancel()
         resolveTask = nil
         pendingToken = nil
@@ -675,13 +689,45 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         activeLoaded = nil
         lastObservedPositionMs = nil
         autoAdvanceConsumedToken = nil
-        engine.stopCurrentItem()
+        if engine.activeItemToken != nil { engine.stopCurrentItem() }
         releaseActiveResolvedPlayback()
     }
 
-    private func beginResolveCurrentTarget() {
+    /// Only terminal errors and end-of-stream enter recovery. A temporary stall, buffering
+    /// or user pause must leave AVPlayer in charge. Never change channels automatically.
+    private func recoverLiveIfPossible() -> Bool {
+        guard target.isLiveStream, !isTornDown, !engine.blocksAutomaticRecovery,
+              target.liveLineCount > 0 else { return false }
+        let count = target.liveLineCount
+        let limit = count == 1 ? 1 : min(2, count - 1)
+        guard liveRecoveryCount < limit else { return false }
+        var next = target
+        next.episodeIndex = (next.episodeIndex + 1) % count
+        guard let current = target.currentEpisode, let candidate = next.currentEpisode,
+              let from = URL(string: current.url), let to = URL(string: candidate.url),
+              ["http", "https"].contains(to.scheme?.lowercased() ?? ""), to.host != nil,
+              !candidate.isNetdiskUrl else { return false }
+        // Never automatically forward inherited credentials to a different stream origin.
+        if !CmsParser.sameHTTPOrigin(from, to) {
+            let keys = Array(next.site.headers.keys) + Array(candidate.headers.keys)
+            guard to.user == nil, to.password == nil,
+                  keys.allSatisfy({ $0.lowercased() == "user-agent" }) else { return false }
+        }
+        liveRecoveryCount += 1
+        next.initialSeekMs = 0
+        target = next
+        let delay: UInt64 = count == 1 ? 700_000_000 : 250_000_000 * UInt64(liveRecoveryCount)
+        beginResolveCurrentTarget(delayNs: delay, recoveringLive: true)
+        return true
+    }
+
+    private func beginResolveCurrentTarget(delayNs: UInt64 = 0, recoveringLive: Bool = false) {
         guard !isTornDown else { return }
+        if !recoveringLive { liveRecoveryCount = 0 }
+        liveProgressStartMs = nil
         cancelPendingAndDetachActiveItem()
+        activeResolutionBadge = ""
+        activeKernelLabel = "AVKit 硬解"
 
         let descriptor = target
         guard descriptor.currentLine != nil, descriptor.currentEpisode != nil else {
@@ -703,6 +749,8 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         let streamReleaser = self.resourceReleaser
         resolveTask = Task { @MainActor [weak self] in
             do {
+                if delayNs > 0 { try await Task.sleep(nanoseconds: delayNs) }
+                try Task.checkCancellation()
                 let resolved = try await streamResolver(descriptor)
                 guard let self = self,
                       !Task.isCancelled,
@@ -736,8 +784,6 @@ public final class PlaybackSessionCoordinator: ObservableObject {
                     initialSeekMs: descriptor.initialSeekMs,
                     rate: rate
                 )
-            } catch is CancellationError {
-                return
             } catch {
                 guard let self = self,
                       !Task.isCancelled,
@@ -746,6 +792,12 @@ public final class PlaybackSessionCoordinator: ObservableObject {
                 else {
                     return
                 }
+                // Do not infer recoverability from localized error text.
+                if let failure = error as? MarcoError, case .networkFailure = failure,
+                   self.recoverLiveIfPossible() { return }
+                if let failure = error as? URLError,
+                   [.timedOut, .cannotConnectToHost, .networkConnectionLost, .cannotFindHost, .notConnectedToInternet].contains(failure.code),
+                   self.recoverLiveIfPossible() { return }
                 self.pendingToken = nil
                 self.activeLoadedToken = nil
                 self.activeLoaded = nil
@@ -765,16 +817,24 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         else {
             return
         }
-        if !activeDesc.isLiveStream {
-            lastObservedPositionMs = max(0, posMs)
-            if posMs > 0 {
-                progressRecorder(activeDesc, posMs, durMs)
+        if activeDesc.isLiveStream {
+            if liveRecoveryCount > 0 {
+                let position = max(0, posMs)
+                if let first = liveProgressStartMs, position >= first {
+                    if position - first >= 30_000 { liveRecoveryCount = 0 }
+                } else {
+                    liveProgressStartMs = position
+                }
             }
+            return
+        }
+        lastObservedPositionMs = max(0, posMs)
+        if posMs > 0 {
+            progressRecorder(activeDesc, posMs, durMs)
         }
 
         let outroMs = skipOutroSec * 1000
-        if !activeDesc.isLiveStream,
-           outroMs > 0,
+        if outroMs > 0,
            durMs > outroMs + 30_000,
            posMs >= durMs - outroMs
         {
@@ -787,6 +847,10 @@ public final class PlaybackSessionCoordinator: ObservableObject {
               let activeTok = activeLoadedToken,
               activeTok == token
         else {
+            return
+        }
+        if target.isLiveStream {
+            handlePlaybackFailed(token: token, message: "直播已结束或连接中断")
             return
         }
         triggerAutoAdvanceOnce(
@@ -803,6 +867,7 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         else {
             return
         }
+        if recoverLiveIfPossible() { return }
         // Preserve the user's current position up to the failure point so Retry / Switch Line
         // follows the exact same current-position policy as manual line switching.
         if !target.isLiveStream {

@@ -1463,9 +1463,7 @@ public enum CmsParser {
         subscriptionId: String,
         defaultName: String
     ) -> CmsConfig? {
-        guard let groups = try? parseLivePlaylist(content, origin: origin), !groups.isEmpty else {
-            return nil
-        }
+        guard content.utf8.count <= LiveCatalogParser.maxBytes else { return nil }
         let cleanOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseName = !defaultName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? defaultName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1473,6 +1471,16 @@ public enum CmsParser {
         let liveUrl = !cleanOrigin.isEmpty
             ? normalizeUrl(cleanOrigin)
             : "data:text/plain;base64,\(Data(content.utf8).base64EncodedString())"
+        if LiveCatalogParser.isHLSManifest(content) {
+            guard !cleanOrigin.isEmpty else { return nil }
+            let live = LiveSource(name: baseName, url: liveUrl, group: groupLabel,
+                                  isPrivate: isPrivate, subscriptionId: subscriptionId)
+            guard live.supported, !liveUrl.lowercased().hasPrefix("data:") else { return nil }
+            return CmsConfig(lives: [live])
+        }
+        guard let groups = try? parseLivePlaylist(content, origin: origin), !groups.isEmpty else {
+            return nil
+        }
         let siteKey = "m3u_\(shortHash(cleanOrigin.isEmpty ? content : cleanOrigin))"
         return CmsConfig(
             sites: [

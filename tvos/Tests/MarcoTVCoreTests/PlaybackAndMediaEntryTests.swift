@@ -16,6 +16,7 @@ private final class MockPlaybackEngineAdapter: PlaybackEngineAdapterProtocol {
     }
 
     var activeItemToken: UInt64?
+    var blocksAutomaticRecovery = false
     var currentTimeMs: Int = 0
     var durationMs: Int = 0
     var onProgressTick: ((_ token: UInt64, _ positionMs: Int, _ durationMs: Int) -> Void)?
@@ -558,7 +559,7 @@ final class PlaybackAndMediaEntryTests: XCTestCase {
             resolver: { descriptor in
                 let ep = descriptor.currentEpisode!
                 if ep.url.contains("line1") {
-                    throw MarcoError.networkFailure("直播线路 1 连接超时")
+                    throw MarcoError.unsupportedSite("线路 1 需要手动授权")
                 }
                 return ResolvedPlayback(
                     originalUrl: ep.url,
@@ -571,7 +572,7 @@ final class PlaybackAndMediaEntryTests: XCTestCase {
             progressRecorder: { _, _, _ in }
         )
 
-        // Line 1 fails during resolution
+        // Configuration errors require an explicit manual line change.
         coordinator.startInitialLoad()
         try await waitUntil { coordinator.errorMessage != nil }
         XCTAssertEqual(coordinator.target.liveChannelIndex, 0)
@@ -587,11 +588,189 @@ final class PlaybackAndMediaEntryTests: XCTestCase {
         XCTAssertEqual(engine.loadCalls[0].url.absoluteString, "https://cdn.example/live/cctv1_line2.m3u8")
         XCTAssertNil(coordinator.errorMessage)
 
-        // Also test playback failure on Line 2 -> error surfaces cleanly keeping channel fixed
+        // A terminal failure may rotate once. The authorization error must stop automatic recovery.
         let tokLive = try XCTUnwrap(engine.activeItemToken)
         engine.emitFailed(token: tokLive, message: "直播解码中断")
-        XCTAssertTrue(coordinator.errorIsPlaybackFailure)
+        XCTAssertTrue(coordinator.isRecoveringLive)
+        try await waitUntil { coordinator.errorMessage != nil }
+        XCTAssertEqual(coordinator.errorMessage, "线路 1 需要手动授权")
         XCTAssertEqual(coordinator.target.liveChannelIndex, 0)
+        coordinator.teardownAndPersist()
+    }
+
+    func testLiveCatalogueVariantsAndDirectHLSImport() async throws {
+        let catalogue = """
+        #EXTM3U
+        #extinf:-1 group-title="新闻" http-user-agent="Initial" http-referrer="https://ref.invalid/",早间
+        #extvlcopt:http-user-agent = Override
+        ./stream.m3u8|User-Agent=One# https://media.invalid/play/2?sig=a%23b#chapter
+        #EXTINF:-1 group-title="新闻",晚间
+        ./next.m3u8
+        地方台， #GENRE#
+        城市台，https://media.invalid/city
+        """
+        let groups = try CmsParser.parseLivePlaylist(catalogue, origin: "https://media.invalid/live/list.m3u")
+        XCTAssertEqual(groups.map(\.name), ["新闻", "地方台"])
+        let morning = try XCTUnwrap(groups.first?.channels.first)
+        XCTAssertEqual(morning.urls, ["https://media.invalid/live/stream.m3u8", "https://media.invalid/play/2?sig=a%23b#chapter"])
+        XCTAssertEqual(morning.episodes.map { $0.headers["User-Agent"] ?? "" }, ["One", "Override"])
+        XCTAssertEqual(morning.episodes.first?.headers["Referer"], "https://ref.invalid/")
+        XCTAssertEqual(groups.first?.channels.last?.streams.first?.headers, [:])
+        XCTAssertEqual(groups.last?.channels.first?.name, "城市台")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubCmsURLProtocol.self]
+        let client = CmsClient(session: URLSession(configuration: config))
+        let origin = "https://media.invalid/play/7?sig=a%23b"
+        for manifest in [
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\n720.m3u8\n",
+            "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\npart1.ts\n#EXTINF:5,\npart2.ts\n",
+        ] {
+            StubCmsURLProtocol.install { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.absoluteString, origin, "Live must not contact the VOD parser or promote a segment")
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (response, Data(manifest.utf8))
+            }
+            let subscription = try await client.fetchConfig(from: origin, defaultName: "频道")
+            XCTAssertTrue(subscription.config.sites.isEmpty)
+            let source = try XCTUnwrap(subscription.config.publicSupportedLives.first)
+            let live = try await client.fetchLiveGroups(for: source)
+            XCTAssertEqual(live.flatMap(\.channels).flatMap(\.urls), [origin])
+            let episode = try XCTUnwrap(live.first?.channels.first?.episodes.first)
+            let result = try await client.resolvePlayback(
+                site: CmsSite(key: "live_tv", name: "频道", type: 1, api: "http://127.0.0.1/live"),
+                episode: episode, parses: [CmsParse(name: "点播", url: "https://vod.invalid/?url=", type: 1)],
+                isLiveStream: true
+            )
+            XCTAssertEqual(result.playableUrl.absoluteString, origin)
+        }
+    }
+
+    private func liveTarget(_ channels: [LiveChannel]) -> PlaybackTargetDescriptor {
+        let first = channels[0]
+        let video = CmsVideo(id: first.id, title: first.name,
+                             lines: [CmsLine(name: first.group, episodes: first.episodes)])
+        return PlaybackTargetDescriptor(site: CmsSite(key: "live_tv", name: "直播", type: 1, api: ""),
+                                        video: video, lineIndex: 0, episodeIndex: 0,
+                                        isLiveStream: true, liveFlatChannels: channels)
+    }
+
+    @MainActor
+    func testLiveBurstCancelsRecoveryAndRejectsLateEvents() async throws {
+        let channels = (0..<4).map { index in
+            LiveChannel(name: "台\(index)", group: "组", urls: ["https://media.invalid/\(index).m3u8"])
+        }
+        let engine = MockPlaybackEngineAdapter()
+        let resolutions = StubCmsLockedBox<[Int]>([])
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: liveTarget(channels), engine: engine,
+            resolver: { target in
+                resolutions.withLock { $0.append(target.liveChannelIndex) }
+                let url = try XCTUnwrap(target.currentEpisode?.url)
+                return ResolvedPlayback(originalUrl: url, playableUrl: try XCTUnwrap(URL(string: url)), isProxied: false)
+            },
+            progressRecorder: { _, _, _ in XCTFail("Live wrote VOD history") }
+        )
+        coordinator.startInitialLoad()
+        try await waitUntil { engine.loadCalls.count == 1 }
+        let first = try XCTUnwrap(engine.activeItemToken)
+        engine.emitEnded(token: first)
+        XCTAssertTrue(coordinator.isRecoveringLive)
+        for index in 1...3 {
+            coordinator.switchLiveChannel(delta: 1)
+            XCTAssertEqual(coordinator.target.liveChannelIndex, index)
+        }
+        XCTAssertFalse(coordinator.isRecoveringLive)
+        try await waitUntil { engine.loadCalls.count == 2 }
+        let final = try XCTUnwrap(engine.activeItemToken)
+        engine.emitFailed(token: first, message: "迟到的旧错误")
+        engine.emitEnded(token: first)
+        XCTAssertEqual(coordinator.activeLoaded?.liveChannelIndex, 3)
+        XCTAssertNil(coordinator.errorMessage)
+        engine.emitFailed(token: final, message: "断线")
+        XCTAssertTrue(coordinator.isRecoveringLive)
+        coordinator.teardownAndPersist()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(resolutions.withLock { $0 }, [0, 3])
+        XCTAssertNil(engine.activeItemToken)
+    }
+
+    @MainActor
+    func testLivePausePreventsRecoveryAndLateResume() async throws {
+        let engine = MockPlaybackEngineAdapter()
+        let channel = LiveChannel(name: "频道", group: "组", urls: ["https://media.invalid/one"])
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: liveTarget([channel]), engine: engine,
+            resolver: { target in
+                let url = try XCTUnwrap(target.currentEpisode?.url)
+                return ResolvedPlayback(originalUrl: url, playableUrl: try XCTUnwrap(URL(string: url)))
+            }, progressRecorder: { _, _, _ in }
+        )
+        coordinator.startInitialLoad()
+        try await waitUntil { engine.loadCalls.count == 1 }
+        let token = try XCTUnwrap(engine.activeItemToken)
+        engine.blocksAutomaticRecovery = true
+        engine.emitFailed(token: token, message: "主动暂停后连接中断")
+        XCTAssertFalse(coordinator.isRecoveringLive)
+        XCTAssertNotNil(coordinator.errorMessage)
+        engine.blocksAutomaticRecovery = false
+        coordinator.retryCurrent()
+        try await waitUntil { engine.loadCalls.count == 2 }
+        engine.emitEnded(token: try XCTUnwrap(engine.activeItemToken))
+        XCTAssertTrue(coordinator.isRecoveringLive)
+        coordinator.cancelLiveRecovery()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertNil(engine.activeItemToken)
+        XCTAssertEqual(engine.loadCalls.count, 2)
+        XCTAssertNotNil(coordinator.errorMessage)
+        coordinator.teardownAndPersist()
+    }
+
+    @MainActor
+    func testLiveRecoveryIsBoundedAndKeepsPrivateHeadersOnOrigin() async throws {
+        let channel = LiveChannel(name: "频道", group: "组",
+                                  urls: ["https://media.invalid/a", "https://media.invalid/b"])
+        let engine = MockPlaybackEngineAdapter()
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: liveTarget([channel]), engine: engine,
+            resolver: { target in
+                if target.episodeIndex == 0 { throw URLError(.timedOut) }
+                let url = try XCTUnwrap(target.currentEpisode?.url)
+                return ResolvedPlayback(originalUrl: url, playableUrl: try XCTUnwrap(URL(string: url)), isProxied: false)
+            },
+            progressRecorder: { _, _, _ in XCTFail("Live wrote VOD history") }, playbackSpeed: 2
+        )
+        coordinator.startInitialLoad()
+        try await waitUntil { engine.loadCalls.count == 1 }
+        XCTAssertEqual(coordinator.activeLoaded?.episodeIndex, 1)
+        XCTAssertEqual(engine.lastRate, 1)
+        coordinator.switchLiveChannel(delta: -1)
+        let token = try XCTUnwrap(engine.activeItemToken)
+        engine.emitEnded(token: token)
+        XCTAssertNotNil(coordinator.errorMessage)
+        XCTAssertFalse(coordinator.isResolving)
+        coordinator.retryCurrent()
+        try await waitUntil { engine.loadCalls.count == 2 }
+        let retry = try XCTUnwrap(engine.activeItemToken)
+        engine.emitFailed(token: retry, message: "连接中断")
+        XCTAssertTrue(coordinator.isRecoveringLive)
+        coordinator.teardownAndPersist()
+
+        var guarded = liveTarget([LiveChannel(name: "频道", group: "组",
+                                              urls: ["https://media.invalid/a", "https://other.invalid/b"])])
+        guarded.site.headers = ["Authorization": "synthetic"]
+        let isolated = PlaybackSessionCoordinator(
+            initialTarget: guarded, engine: MockPlaybackEngineAdapter(),
+            resolver: { target in
+                XCTAssertEqual(target.episodeIndex, 0)
+                throw URLError(.timedOut)
+            }, progressRecorder: { _, _, _ in }
+        )
+        isolated.startInitialLoad()
+        try await waitUntil { isolated.errorMessage != nil }
+        XCTAssertEqual(isolated.target.episodeIndex, 0)
+        isolated.teardownAndPersist()
     }
 
     // MARK: - Item 5: Cross-Site Same-ID (ID 42) Isolation & Disabled Origin Retention

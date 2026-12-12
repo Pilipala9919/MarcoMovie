@@ -180,6 +180,19 @@ public enum LiveCatalogParser {
         return nil
     }
 
+    /// A directly imported HLS manifest is one stream, not a catalogue of its
+    /// bitrate variants or individual transport segments. Only use the actual
+    /// HTTP document URL, never a plugin's API or an inline configuration base.
+    static func isHLSManifest(_ content: String) -> Bool {
+        guard content.utf8.count <= maxBytes else { return false }
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("#EXTM3U") || text.hasPrefix("\u{FEFF}#EXTM3U") else { return false }
+        // Inspect tags without materializing a potentially large array of segment lines.
+        return ["#EXT-X-TARGETDURATION:", "#EXT-X-STREAM-INF:"].contains {
+            text.contains("\n" + $0) || text.contains("\r" + $0)
+        }
+    }
+
     public static func parse(
         _ content: String,
         origin: String = "",
@@ -301,13 +314,13 @@ public enum LiveCatalogParser {
             }
         }
 
+        // Compile once per catalogue, not once per channel. Keep literal URL fragments.
+        let multiURLSeparator = try? NSRegularExpression(
+            pattern: #"#\s*(?=(?:https?|rtmps?|rtsp)://)"#,
+            options: [.caseInsensitive]
+        )
         func splitMultiUrls(_ value: String) -> [String] {
-            guard let regex = try? NSRegularExpression(
-                pattern: #"#(?=(?:https?|rtmps?|rtsp)://)"#,
-                options: [.caseInsensitive]
-            ) else {
-                return [value]
-            }
+            guard value.contains("#"), let regex = multiURLSeparator else { return [value] }
             let ns = value as NSString
             let matches = regex.matches(in: value, range: NSRange(location: 0, length: ns.length))
             if matches.isEmpty { return [value] }
@@ -433,7 +446,8 @@ public enum LiveCatalogParser {
                 let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 if line.isEmpty { continue }
 
-                if line.hasPrefix("#EXTINF:") {
+                let directive = line.hasPrefix("#") ? line.prefix(11).uppercased() : ""
+                if directive.hasPrefix("#EXTINF:") {
                     let chars = Array(line)
                     var quote: Character?
                     var commaPos = -1
@@ -473,14 +487,18 @@ public enum LiveCatalogParser {
                     m3uGroup = grp.isEmpty ? "直播频道" : grp
                     pendingLogo = attrs["tvg-logo"] ?? ""
                     pendingHeaders = [:]
+                    if let agent = attrs["http-user-agent"], !agent.isEmpty { pendingHeaders["User-Agent"] = agent }
+                    if let ref = attrs["http-referrer"] ?? attrs["http-referer"], !ref.isEmpty {
+                        pendingHeaders["Referer"] = ref
+                    }
                     continue
                 }
 
-                if line.hasPrefix("#EXTVLCOPT:") && !pendingTitle.isEmpty {
+                if directive.hasPrefix("#EXTVLCOPT:") && !pendingTitle.isEmpty {
                     let option = String(line.dropFirst("#EXTVLCOPT:".count))
                     if let eqIdx = option.firstIndex(of: "="), eqIdx > option.startIndex {
-                        let optKey = String(option[..<eqIdx]).lowercased()
-                        let optVal = String(option[option.index(after: eqIdx)...])
+                        let optKey = option[..<eqIdx].trimmingCharacters(in: .whitespaces).lowercased()
+                        let optVal = option[option.index(after: eqIdx)...].trimmingCharacters(in: .whitespaces)
                         let mappedKey: String? = switch optKey {
                         case "http-user-agent": "User-Agent"
                         case "http-referrer", "http-referer": "Referer"
@@ -494,7 +512,7 @@ public enum LiveCatalogParser {
                     continue
                 }
 
-                if line.hasPrefix("#EXTGRP:") && !pendingTitle.isEmpty {
+                if directive.hasPrefix("#EXTGRP:") && !pendingTitle.isEmpty {
                     m3uGroup = String(line.dropFirst("#EXTGRP:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
                     continue
                 }
@@ -502,28 +520,29 @@ public enum LiveCatalogParser {
                 if line.hasPrefix("#") { continue }
 
                 if !pendingTitle.isEmpty {
-                    try addStream(
-                        group: m3uGroup,
-                        name: pendingTitle,
-                        rawUrl: line,
-                        explicitHeaders: pendingHeaders,
-                        logo: pendingLogo,
-                        marked: true
-                    )
+                    for part in splitMultiUrls(line) {
+                        try addStream(
+                            group: m3uGroup,
+                            name: pendingTitle,
+                            rawUrl: part,
+                            explicitHeaders: pendingHeaders,
+                            logo: pendingLogo,
+                            marked: true
+                        )
+                    }
                     pendingTitle = ""
                     pendingLogo = ""
                     pendingHeaders = [:]
                     continue
                 }
 
-                if line.lowercased().hasSuffix(",#genre#") {
-                    currentGroup = String(line.dropLast(8)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    continue
-                }
-
-                if let commaIdx = line.firstIndex(of: ","), commaIdx > line.startIndex {
+                if let commaIdx = line.firstIndex(where: { $0 == "," || $0 == "，" }), commaIdx > line.startIndex {
                     let chName = String(line[..<commaIdx])
                     let urlSection = String(line[line.index(after: commaIdx)...])
+                    if urlSection.trimmingCharacters(in: .whitespaces).lowercased() == "#genre#" {
+                        currentGroup = chName.trimmingCharacters(in: .whitespaces)
+                        continue
+                    }
                     for part in splitMultiUrls(urlSection) {
                         try addStream(
                             group: currentGroup,

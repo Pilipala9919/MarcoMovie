@@ -101,13 +101,23 @@ public final class AppViewModel: ObservableObject {
             guard oldValue?.id != activePlayback?.id else { return }
             if let coordinator = playbackCoordinator {
                 let target = coordinator.target
-                if !target.isLiveStream {
+                if target.isLiveStream {
+                    if let source = activeLiveSourceIdentity, source == loadedLiveSourceIdentity,
+                       target.liveFlatChannels.indices.contains(target.liveChannelIndex) {
+                        let channel = target.liveFlatChannels[target.liveChannelIndex]
+                        if let index = liveGroups.firstIndex(where: { $0.channels.contains(channel) }) {
+                            selectedLiveGroupIndex = index
+                            lastLiveChannelID = channel.id
+                        }
+                    }
+                } else {
                     lastVodLocation = TargetEpisodeLocation(lineIndex: target.lineIndex, episodeIndex: target.episodeIndex)
                 }
                 coordinator.teardownAndPersist()
                 playbackCoordinator = nil
             }
             if activePlayback != nil { lastVodLocation = nil }
+            if activePlayback?.isLiveStream != true { activeLiveSourceIdentity = nil }
         }
     }
 
@@ -131,7 +141,13 @@ public final class AppViewModel: ObservableObject {
         )
     }
 
+    func didDismissLive() {
+        if lastLiveChannelID != nil { liveDismissalCount &+= 1 }
+    }
+
     // Live TV state
+    @Published private(set) var liveDismissalCount = 0
+    private(set) var lastLiveChannelID: String?
     @Published public var selectedLiveSourceIndex: Int = 0
     @Published public private(set) var liveGroups: [LiveGroup] = []
     @Published public var selectedLiveGroupIndex: Int = 0
@@ -282,6 +298,7 @@ public final class AppViewModel: ObservableObject {
         // not abort an in-flight load for a still-public live source.
         if let loadedId = loadedLiveSourceIdentity, !publicLiveIds.contains(loadedId) {
             loadedLiveSourceIdentity = nil
+            lastLiveChannelID = nil
             selectedLiveGroupIndex = 0
             liveGroups = []
         }
@@ -295,6 +312,7 @@ public final class AppViewModel: ObservableObject {
             liveLoadTask?.cancel()
             liveLoadTask = nil
             liveRequestToken &+= 1
+            lastLiveChannelID = nil
             loadedLiveSourceIdentity = nil
             loadingLiveSourceIdentity = nil
             selectedLiveGroupIndex = 0
@@ -594,9 +612,15 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Live TV
 
     public func loadLiveCatalog(sourceIndex: Int) async {
+        let lives = config.publicSupportedLives
+        if lives.indices.contains(sourceIndex), let current = liveLoadTask,
+           loadingLiveSourceIdentity == PublicCatalogScopeGuard.liveSourceIdentity(lives[sourceIndex]) {
+            await current.value
+            return
+        }
         liveLoadTask?.cancel()
         liveLoadTask = nil
-        let lives = config.publicSupportedLives
+        lastLiveChannelID = nil
         guard lives.indices.contains(sourceIndex) else {
             liveGroups = []
             loadedLiveSourceIdentity = nil
@@ -610,6 +634,10 @@ public final class AppViewModel: ObservableObject {
         let reqToken = liveRequestToken
         let reqEpoch = liveInvalidationEpochs[targetIdentity, default: 0]
 
+        if loadedLiveSourceIdentity != targetIdentity {
+            loadedLiveSourceIdentity = nil
+            liveGroups = []
+        }
         selectedLiveSourceIndex = sourceIndex
         selectedLiveGroupIndex = 0
         loadingLiveSourceIdentity = targetIdentity
@@ -619,6 +647,7 @@ public final class AppViewModel: ObservableObject {
         let task = Task { [weak self] in
             do {
                 let groups = try await client.fetchLiveGroups(for: targetSource)
+                guard !groups.isEmpty else { throw MarcoError.invalidFormat("未找到可播放的频道，请检查订阅内容") }
                 await MainActor.run { [weak self] in
                     guard let strongSelf = self else { return }
                     defer {
@@ -673,19 +702,22 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func startLivePlayback(channel: LiveChannel) {
-        guard activePlayback == nil, selectedDetailContext == nil else { return }
+        let lives = config.publicSupportedLives
+        guard activePlayback == nil, selectedDetailContext == nil,
+              !isLoadingLive, liveError == nil, lives.indices.contains(selectedLiveSourceIndex),
+              let loaded = loadedLiveSourceIdentity,
+              loaded == PublicCatalogScopeGuard.liveSourceIdentity(lives[selectedLiveSourceIndex]) else { return }
         let allChannels = liveGroups.flatMap(\.channels)
-        let flatIdx = allChannels.firstIndex(of: channel) ?? 0
-        let activeLiveSource = config.publicSupportedLives.indices.contains(selectedLiveSourceIndex)
-            ? config.publicSupportedLives[selectedLiveSourceIndex]
-            : nil
-        activeLiveSourceIdentity = activeLiveSource.map(PublicCatalogScopeGuard.liveSourceIdentity)
+        guard let flatIdx = allChannels.firstIndex(of: channel), !channel.episodes.isEmpty else { return }
+        let activeLiveSource = lives[selectedLiveSourceIndex]
+        activeLiveSourceIdentity = loaded
+        lastLiveChannelID = channel.id
         let liveSite = CmsSite(
             key: "live_tv",
-            name: activeLiveSource?.name ?? "电视直播",
+            name: activeLiveSource.name,
             type: 1,
             api: "http://127.0.0.1/live",
-            headers: activeLiveSource?.headers ?? [:]
+            headers: activeLiveSource.headers
         )
         let video = CmsVideo(
             id: channel.id,

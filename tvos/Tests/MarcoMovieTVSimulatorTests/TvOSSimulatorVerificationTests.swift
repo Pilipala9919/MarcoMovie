@@ -673,6 +673,44 @@ final class TvOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(model.activePlayback?.id, first.id)
     }
 
+    func testLiveChannelSelectionSurvivesDismissalButNotSourceSwitch() async throws {
+        let storage = TvStorageManager(cachesDirectory: try makeTempDir("live-return"), keychain: InMemoryKeychainStore())
+        let raw = """
+        {"lives":[
+          {"name":"本地 A","groups":[
+            {"name":"第一组","channels":[{"name":"甲","url":"http://127.0.0.1/a.m3u8"}]},
+            {"name":"第二组","channels":[{"name":"乙","url":"http://127.0.0.1/b.m3u8"}]}
+          ]},
+          {"name":"本地 B","channels":[{"name":"丙","url":"http://127.0.0.1/c.m3u8"}]}
+        ]}
+        """
+        _ = try storage.upsertSubscription(name: "频道", url: "http://127.0.0.1/list.json", rawContent: raw)
+        let model = AppViewModel(storage: storage)
+        await model.loadLiveCatalog(sourceIndex: 0)
+        let original = try XCTUnwrap(model.liveGroups.first?.channels.first)
+        model.startLivePlayback(channel: original)
+        let session = try XCTUnwrap(model.activePlayback)
+        let coordinator = PlaybackSessionCoordinator(
+            initialTarget: PlaybackTargetDescriptor(site: session.site, video: session.video,
+                                                    lineIndex: 0, episodeIndex: 0, isLiveStream: true,
+                                                    liveFlatChannels: session.liveFlatChannels),
+            engine: AVKitPlayerEngine(),
+            resolver: { _ in throw CancellationError() }, progressRecorder: { _, _, _ in }
+        )
+        model.attachPlaybackCoordinator(coordinator, sessionID: session.id)
+        coordinator.switchLiveChannel(delta: 1)
+        model.playbackPresentation(live: true).wrappedValue = nil
+        model.didDismissLive()
+        XCTAssertEqual(model.selectedLiveGroupIndex, 1)
+        XCTAssertEqual(model.lastLiveChannelID, "第二组|乙")
+        XCTAssertEqual(model.liveDismissalCount, 1)
+        await model.loadLiveCatalog(sourceIndex: 1)
+        XCTAssertNil(model.lastLiveChannelID)
+        model.startLivePlayback(channel: original)
+        XCTAssertNil(model.activePlayback)
+        XCTAssertEqual(model.liveGroups.first?.channels.first?.name, "丙")
+    }
+
     // MARK: - Sim Test 3: Private Toggle Cold-Start Zero Poster Requests, Live Shift & LAN QR Scrub
 
     func testSim03_PrivateTransitionColdStartZeroPosterRequestsLiveShiftAndLanQrUI() async throws {

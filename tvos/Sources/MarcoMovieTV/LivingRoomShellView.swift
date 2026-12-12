@@ -77,7 +77,7 @@ public struct LivingRoomShellView: View {
             DetailView(site: ctx.site, summaryVideo: ctx.video, autoPlay: ctx.autoPlay)
                 .environmentObject(appModel)
         }
-        .fullScreenCover(item: appModel.playbackPresentation(live: true)) { session in
+        .fullScreenCover(item: appModel.playbackPresentation(live: true), onDismiss: appModel.didDismissLive) { session in
             TvPlayerView(session: session)
                 .environmentObject(appModel)
                 .ignoresSafeArea()
@@ -99,7 +99,7 @@ public struct LivingRoomShellView: View {
             DetailView(site: ctx.site, summaryVideo: ctx.video, autoPlay: ctx.autoPlay)
                 .environmentObject(appModel)
         }
-        .sheet(item: appModel.playbackPresentation(live: true)) { session in
+        .sheet(item: appModel.playbackPresentation(live: true), onDismiss: appModel.didDismissLive) { session in
             TvPlayerView(session: session)
                 .environmentObject(appModel)
                 .frame(minWidth: 960, minHeight: 540)

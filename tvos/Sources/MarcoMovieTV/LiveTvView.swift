@@ -6,6 +6,8 @@ import SwiftUI
 public struct LiveTvView: View {
     @EnvironmentObject private var appModel: AppViewModel
 
+    @FocusState private var focusedChannelID: String?
+
     public init() {}
 
     private var supportedLives: [LiveSource] {
@@ -113,49 +115,18 @@ public struct LiveTvView: View {
                     .frame(width: 270)
 
                     // Right channel list
-                    ScrollView {
-                        if let grp = activeGroup {
-                            LazyVGrid(
-                                columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3),
-                                spacing: 16
-                            ) {
-                                ForEach(grp.channels) { channel in
-                                    Button {
-                                        appModel.startLivePlayback(channel: channel)
-                                    } label: {
-                                        HStack(spacing: 14) {
-                                            if !channel.logo.isEmpty {
-                                                RemotePosterView(url: channel.logo, title: channel.name, cornerRadius: 10)
-                                                    .frame(width: 50, height: 50)
-                                            } else {
-                                                ZStack {
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .fill(TvTheme.accent.opacity(0.20))
-                                                        .frame(width: 50, height: 50)
-                                                    Image(systemName: "play.tv.fill")
-                                                        .font(.system(size: 18, weight: .semibold))
-                                                        .foregroundColor(TvTheme.accent)
-                                                }
-                                            }
-
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(channel.name)
-                                                    .font(TvFont.cardTitle)
-                                                    .foregroundColor(.white)
-                                                    .lineLimit(1)
-                                                Text("可用线路 \(channel.episodes.count) 条")
-                                                    .font(TvFont.caption)
-                                                    .foregroundColor(TvTheme.secondaryText)
-                                            }
-                                            Spacer()
-                                        }
-                                        .padding(14)
-                                    }
-                                    .buttonStyle(TvTileButtonStyle(cornerRadius: 16, preserveColors: true))
+                    ScrollViewReader { proxy in
+                        channelGrid
+                            .onChange(of: appModel.liveDismissalCount) { _ in
+                                guard appModel.selectedTab == .live, let id = appModel.lastLiveChannelID,
+                                      activeGroup?.channels.contains(where: { $0.id == id }) == true else { return }
+                                proxy.scrollTo(id, anchor: .center)
+                                DispatchQueue.main.async {
+                                    guard appModel.selectedTab == .live, appModel.lastLiveChannelID == id,
+                                          appModel.activePlayback == nil else { return }
+                                    focusedChannelID = id
                                 }
                             }
-                            .padding(4)
-                        }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -169,6 +140,57 @@ public struct LiveTvView: View {
         .task {
             if appModel.liveGroups.isEmpty && !supportedLives.isEmpty {
                 await appModel.loadLiveCatalog(sourceIndex: appModel.selectedLiveSourceIndex)
+            }
+        }
+    }
+
+    private var channelGrid: some View {
+        ScrollView {
+            if let grp = activeGroup {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3),
+                    spacing: 16
+                ) {
+                    ForEach(grp.channels) { channel in
+                        Button {
+                            appModel.startLivePlayback(channel: channel)
+                        } label: {
+                            HStack(spacing: 14) {
+                                if !channel.logo.isEmpty {
+                                    RemotePosterView(url: channel.logo, title: channel.name, cornerRadius: 10)
+                                        .frame(width: 50, height: 50)
+                                } else {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(TvTheme.accent.opacity(0.20))
+                                            .frame(width: 50, height: 50)
+                                        Image(systemName: "play.tv.fill")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundColor(TvTheme.accent)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(channel.name)
+                                        .font(TvFont.cardTitle)
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    Text("可用线路 \(channel.episodes.count) 条")
+                                        .font(TvFont.caption)
+                                        .foregroundColor(TvTheme.secondaryText)
+                                }
+                                Spacer()
+                            }
+                            .padding(14)
+                        }
+                        .buttonStyle(TvTileButtonStyle(
+                            active: channel.id == appModel.lastLiveChannelID, cornerRadius: 16, preserveColors: true
+                        ))
+                        .id(channel.id)
+                        .focused($focusedChannelID, equals: channel.id)
+                    }
+                }
+                .padding(4)
             }
         }
     }

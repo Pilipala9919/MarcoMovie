@@ -53,6 +53,8 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
+    private var rateObserver: NSObjectProtocol?
+    public private(set) var blocksAutomaticRecovery = false
     private var statusObservation: NSKeyValueObservation?
     private var trackLoadTask: Task<Void, Never>?
     private var pendingRate: Float = 1.0
@@ -115,6 +117,25 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
         let item = AVPlayerItem(url: url)
         activeItemToken = token
         activeItem = item
+
+        // AVKit's own transport controls bypass pause(). A zero rate due to buffering
+        // or item failure isn't user intent; observe AVPlayer's reason, not just its rate.
+        rateObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: avPlayer, queue: .main
+        ) { [weak self] note in
+            guard let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? AVPlayer.RateDidChangeReason else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.activeItemToken == token, self.activeItem === item else { return }
+                switch reason {
+                case .setRateCalled:
+                    self.blocksAutomaticRecovery = self.avPlayer.rate == 0
+                case .audioSessionInterrupted, .appBackgrounded:
+                    self.blocksAutomaticRecovery = true
+                default:
+                    break
+                }
+            }
+        }
 
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -202,6 +223,11 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
     }
 
     public func stopCurrentItem() {
+        if let rateObserver {
+            NotificationCenter.default.removeObserver(rateObserver)
+            self.rateObserver = nil
+        }
+        blocksAutomaticRecovery = false
         avPlayer.pause()
         trackLoadTask?.cancel()
         trackLoadTask = nil
@@ -253,10 +279,12 @@ public final class AVKitPlayerEngine: ObservableObject, PlayerEngineProtocol, Pl
     }
 
     public func play() {
+        blocksAutomaticRecovery = false
         avPlayer.playImmediately(atRate: pendingRate)
     }
 
     public func pause() {
+        blocksAutomaticRecovery = true
         avPlayer.pause()
     }
 
@@ -714,6 +742,7 @@ private struct TvPlayerContentView: View {
                     }
                 )
                 .ignoresSafeArea()
+                .onPlayPauseCommand(perform: coordinator.isRecoveringLive ? coordinator.cancelLiveRecovery : nil)
                 .onMoveCommand(perform: currentSession.isLiveStream && !currentSession.liveFlatChannels.isEmpty ? moveLiveChannel : nil)
             }
             #else
@@ -724,7 +753,8 @@ private struct TvPlayerContentView: View {
             if coordinator.isResolving {
                 VStack(spacing: 16) {
                     ProgressView()
-                    Text("正在准备「\(currentSession.video.title)」\(currentEpisode.map { " · \($0.name)" } ?? "")…")
+                    let action = coordinator.isRecoveringLive ? "正在恢复直播" : "正在准备"
+                    Text("\(action)「\(currentSession.video.title)」\(currentEpisode.map { " · \($0.name)" } ?? "")…")
                         .font(.callout)
                         .foregroundColor(.white)
                 }
@@ -736,7 +766,8 @@ private struct TvPlayerContentView: View {
                 errorOverlayView(errorText: err)
             }
 
-            if showHudBanner && coordinator.errorMessage == nil && missingEpisodePrompt == nil {
+            if showHudBanner && coordinator.errorMessage == nil && missingEpisodePrompt == nil
+                && !(coordinator.isResolving && currentSession.isLiveStream) {
                 hudBannerView
             }
             #if !os(tvOS)
