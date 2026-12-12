@@ -171,9 +171,16 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
                         && appDialog.contains("message.setHorizontallyScrolling(false)"),
                 "#5 wiring: AppDialog clears decor padding, fills viewport, and disables horizontal scrolling");
         check(
+                MobileBottomSheet.boundedWidth(1024, 48, 520) == 520
+                        && MobileBottomSheet.boundedWidth(320 - 60, 48, 520) == 212
+                        && MobileBottomSheet.boundedWidth(180, 48, 520) == 135,
+                "#5: Landscape, inset-adjusted, and narrow sheet widths fit the measured viewport");
+        check(
                 bottomSheet.contains("scroll.setFillViewport(true)")
-                        && bottomSheet.contains("getDisplayMetrics().widthPixels"),
-                "#5 wiring: MobileBottomSheet clamps width to live viewport and sets fillViewport");
+                        && bottomSheet.contains(
+                                "MeasureSpec.getSize(w) - getPaddingLeft() - getPaddingRight()")
+                        && bottomSheet.contains("boundedWidth(usable, a.dp(48), a.dp(520))"),
+                "#5 wiring: MobileBottomSheet clamps width to live viewport minus insets and sets fillViewport");
     }
 
     private static void testItem4TmdbReverseProxy(File srcRoot) throws Exception {
