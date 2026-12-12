@@ -4023,9 +4023,47 @@ public final class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private FrameLayout fullscreenHudRestorePending;
+
+    private boolean shouldRestoreFullscreenHud(FrameLayout candidate, PlayerChrome chrome) {
+        return candidate != null
+                && candidate == root
+                && chrome != null
+                && chrome == playerChrome
+                && current != null
+                && current.player
+                && !miniMode
+                && !isTvDevice()
+                && foreground
+                && !isFinishing()
+                && !isDestroyed()
+                && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode());
+    }
+
+    private void restoreFullscreenHudOnWindowReturn() {
+        final FrameLayout candidate = root;
+        final PlayerChrome chrome = playerChrome;
+        if (!shouldRestoreFullscreenHud(candidate, chrome)
+                || fullscreenHudRestorePending == candidate) return;
+        fullscreenHudRestorePending = candidate;
+        candidate.postOnAnimation(
+                () -> {
+                    if (fullscreenHudRestorePending == candidate)
+                        fullscreenHudRestorePending = null;
+                    if (!shouldRestoreFullscreenHud(candidate, chrome) || !hasWindowFocus()) return;
+                    // Unlock can leave bars in an old orientation without changing the root's
+                    // bounds.
+                    // Refresh insets and re-layout the existing controls without touching playback.
+                    applyMobileSystemBars(true);
+                    candidate.requestApplyInsets();
+                    chrome.scheduleLayout();
+                });
+    }
+
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
+        if (focus) restoreFullscreenHudOnWindowReturn();
         if (!focus) {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
@@ -4084,6 +4122,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         activeActivity = this;
         foreground = true;
+        restoreFullscreenHudOnWindowReturn();
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
         if (foldableTabletop != null) foldableTabletop.onResume();
         CspEngine.syncAllPluginActivities(this);

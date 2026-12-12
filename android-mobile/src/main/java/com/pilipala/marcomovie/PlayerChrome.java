@@ -1718,42 +1718,31 @@ final class PlayerChrome {
         if (measuredWidth <= 0 || measuredHeight <= 0) return;
         boolean portrait = measuredWidth < measuredHeight;
         Rect safe = new Rect(0, 0, measuredWidth, measuredHeight);
-        Rect visible = new Rect();
-        if (overlay.getLocalVisibleRect(visible)) safe.intersect(visible);
-        if (!a.isTvDevice()) {
+        if (a.isTvDevice()) {
+            Rect visible = new Rect();
+            if (overlay.getLocalVisibleRect(visible)) safe.intersect(visible);
+        } else {
+            // Keyguard/resume can report the visible rectangle of the previous portrait window
+            // even though the overlay and video are still landscape. It describes occlusion,
+            // not layout. Applying it as padding can persist a half-width HUD without a resize.
             int[] location = new int[2];
             overlay.getLocationInWindow(location);
             View decor = a.getWindow().getDecorView();
-            if (portrait) {
-                safe.left = Math.max(safe.left, windowInsets.left - location[0]);
-                safe.top =
-                        Math.max(
-                                safe.top,
-                                Math.min(a.dp(48), Math.max(0, windowInsets.top - location[1])));
-                safe.right =
-                        Math.min(safe.right, decor.getWidth() - windowInsets.right - location[0]);
-                safe.bottom =
-                        Math.min(
-                                safe.bottom,
-                                decor.getHeight()
-                                        - Math.min(a.dp(48), windowInsets.bottom)
-                                        - location[1]);
-            } else {
-                int leftCutout = Math.min(a.dp(24), Math.max(0, windowInsets.left - location[0]));
-                int rightCutout =
-                        Math.min(
-                                a.dp(24),
-                                Math.max(
-                                        0,
-                                        windowInsets.right
-                                                - Math.max(
-                                                        0,
-                                                        decor.getWidth()
-                                                                - location[0]
-                                                                - measuredWidth)));
-                safe.left = Math.max(safe.left, leftCutout);
-                safe.right = Math.min(safe.right, measuredWidth - rightCutout);
-            }
+            MobileHudViewport.Padding pads =
+                    MobileHudViewport.fromLayout(
+                            measuredWidth,
+                            measuredHeight,
+                            decor.getWidth(),
+                            decor.getHeight(),
+                            location[0],
+                            location[1],
+                            windowInsets.left,
+                            windowInsets.top,
+                            windowInsets.right,
+                            windowInsets.bottom,
+                            a.dp(24),
+                            a.dp(48));
+            safe.set(pads.left, pads.top, measuredWidth - pads.right, measuredHeight - pads.bottom);
         }
         safe.left = Math.max(0, Math.min(measuredWidth, safe.left));
         safe.top = Math.max(0, Math.min(measuredHeight, safe.top));
