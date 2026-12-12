@@ -50,8 +50,64 @@ public final class MobilePlaybackBugfixChecks {
         testBug6DolbyVisionFrame0ShaderAndProactiveRouting(repoRoot, srcRoot);
         testBug7BlurayIsoProxyAndNetdiskRecovery(srcRoot);
         testBug8WatermarkHudAndRecentIssues(srcRoot);
+        testBug9FullscreenWakeHud(srcRoot);
 
         System.out.println("MobilePlaybackBugfixChecks OK (" + passed + " checks passed)");
+    }
+
+    private static void testBug9FullscreenWakeHud(File srcRoot) throws Exception {
+        // The video/overlay is 2400x1080 but keyguard reports a portrait 1080x2400 decor.
+        // Real cutout insets remain valid; the transient decor must not crop the HUD.
+        MobileHudViewport.Padding wake =
+                MobileHudViewport.fromLayout(2400, 1080, 1080, 2400, 0, 0, 32, 0, 48, 30, 72, 144);
+        check(
+                wake.left == 32
+                        && wake.right == 48
+                        && wake.top == 0
+                        && wake.bottom == 0
+                        && 2400 - wake.left - wake.right == 2320,
+                "Bug9 measured landscape HUD retains full usable width after portrait keyguard");
+        MobileHudViewport.Padding rotated =
+                MobileHudViewport.fromLayout(1080, 2400, 1080, 2400, 0, 0, 0, 95, 0, 76, 72, 144);
+        check(
+                rotated.left == 0
+                        && rotated.right == 0
+                        && rotated.top == 95
+                        && rotated.bottom == 76,
+                "Bug9 real portrait rotation still honors status/navigation safe areas");
+        MobileHudViewport.Padding offset =
+                MobileHudViewport.fromLayout(800, 1150, 860, 1200, 20, 37, 40, 72, 49, 56, 24, 48);
+        check(
+                offset.left == 20 && offset.top == 35 && offset.right == 9 && offset.bottom == 43,
+                "Bug9 space already outside a measured HUD is not deducted twice");
+        MobileHudViewport.Padding narrow =
+                MobileHudViewport.fromLayout(120, 280, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 24, 48);
+        check(
+                narrow.left == 30 && narrow.right == 30 && narrow.top == 48 && narrow.bottom == 48,
+                "Bug9 stale oversized insets cannot collapse a narrow viewport");
+        String activity = readUtf8(new File(srcRoot, "MainActivity.java"));
+        String chrome = readUtf8(new File(srcRoot, "PlayerChrome.java"));
+        int start = activity.indexOf("private void restoreFullscreenHudOnWindowReturn()");
+        int end = activity.indexOf("public void onWindowFocusChanged", start);
+        String restore = activity.substring(start, end);
+        check(
+                restore.contains("candidate.postOnAnimation")
+                        && restore.contains("!hasWindowFocus()")
+                        && restore.contains("shouldRestoreFullscreenHud(candidate, chrome)")
+                        && restore.contains("candidate.requestApplyInsets()")
+                        && restore.contains("chrome.scheduleLayout()")
+                        && restore.contains("applyMobileSystemBars(true)")
+                        && !restore.contains("refresh()"),
+                "Bug9 focused wake requests live insets and relayout without replacing playback");
+        check(
+                activity.contains("if (focus) restoreFullscreenHudOnWindowReturn();")
+                        && activity.substring(
+                                        activity.indexOf("protected void onResume()"),
+                                        activity.indexOf("protected void onPause()"))
+                                .contains("restoreFullscreenHudOnWindowReturn();")
+                        && chrome.substring(chrome.indexOf("void relayout()"))
+                                .contains("MobileHudViewport.fromLayout("),
+                "Bug9 focus and resume use the corrected geometry even without a bounds change");
     }
 
     private static void testBug1DolbyVisionColorAndRouting(File srcRoot) throws Exception {
