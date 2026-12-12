@@ -1228,6 +1228,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _enginePause() {
     _userPausedPlayback = true;
+    if (_usesOhosAvPlayer && _isLiveStream) _midPlaybackStallTimer?.cancel();
     _startup.setUserPaused(true);
     return _usingAvPlayer
         ? (_iosAvPlayerController?.pause() ?? Future<void>.value())
@@ -2123,6 +2124,27 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
   }
 
+  // AVPlayer live clocks can stay at 00:00 indefinitely. Only arm after
+  // explicit native rebuffering, never on a silent position stream alone.
+  void _watchOhosLiveRebuffer({bool progressed = false}) {
+    if (!_ohosRenderedFirstFrame || !_appInForeground || _userPausedPlayback ||
+        _castController.isCasting || _ohosBackgroundSession != null) {
+      return;
+    }
+    if (!progressed && _midPlaybackStallTimer?.isActive == true) return;
+    _midPlaybackStallTimer?.cancel();
+    final session = _playSession;
+    _midPlaybackStallTimer = Timer(const Duration(seconds: 12), () {
+      if (!mounted || session != _playSession || !_allowEvents ||
+          !_matchesActiveMedia || !_appInForeground || _userPausedPlayback ||
+          _ohosBackgroundSession != null || _castController.isCasting ||
+          !_player.state.buffering) {
+        return;
+      }
+      _failPlayback(TimeoutException('live rebuffer'));
+    });
+  }
+
   void _armStartupWatchdog(int session) {
     final hasFallback = _isLiveStream
         ? (_currentLine.episodes.length > 1 &&
@@ -2648,6 +2670,12 @@ class _PlayerScreenState extends State<PlayerScreen>
           !_matchesActiveMedia) {
         return;
       }
+      // A tick may clear the spinner below without an AVPlayer BUFFERING_END.
+      // Keep the watchdog tied to the native state, not the UI's visibility.
+      if (isOhosPlatform && _isLiveStream &&
+          _midPlaybackStallTimer?.isActive == true && pos > _position) {
+        _watchOhosLiveRebuffer(progressed: true);
+      }
       if (!_isLiveStream ||
           isOhosPlatform ||
           _liveStartupPhase == _LiveStartupPhase.confirmedAudioOnly ||
@@ -2923,6 +2951,8 @@ class _PlayerScreenState extends State<PlayerScreen>
             }
             _scheduleHide();
           }
+        } else if (isOhosPlatform && _isLiveStream) {
+          _watchOhosLiveRebuffer();
         } else if (!_isLiveStream &&
             !_loading &&
             !_userSelectedQuality &&
@@ -4671,8 +4701,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (proxyStatus != null && proxyStatus >= 400) {
       _lastLiveUpstreamStatus = proxyStatus;
     }
+    final interruptedOhosLive = _isLiveStream && _usesOhosAvPlayer &&
+        _ohosRenderedFirstFrame && _appInForeground &&
+        _ohosBackgroundSession == null && !_castController.isCasting;
+    if (!_userPausedPlayback && interruptedOhosLive &&
+        _currentLine.episodes.length == 1 && _failedLiveEpisodes.add(_episodeIndex)) {
+      // One reconnect per user-selected channel. Repeated failures expose
+      // the normal retry/next-channel controls instead of looping forever.
+      _showHud('直播中断，正在重新连接…');
+      unawaited(_openCurrentEpisode(resumeMs: 0));
+      return;
+    }
     if (!_userPausedPlayback &&
         _isLiveStream &&
+        !interruptedOhosLive &&
         !_startup.isPastStartupWindow &&
         !_liveDirectFallbackTried) {
       _liveDirectFallbackTried = true;
@@ -4714,7 +4756,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     if (!_userPausedPlayback &&
         _isLiveStream &&
-        !_startup.isPastStartupWindow &&
+        (!_startup.isPastStartupWindow || interruptedOhosLive) &&
         _currentLine.episodes.length > 1 &&
         _failedLiveEpisodes.length < 8) {
       _failedLiveEpisodes.add(_episodeIndex);
@@ -5169,7 +5211,12 @@ class _PlayerScreenState extends State<PlayerScreen>
             : null,
       );
       final headers = Map<String, String>.of(baseMedia.httpHeaders ?? const {});
-      if (useAlternateLiveUa) {
+      // Some IPTV origins require their playlist-provided UA even over the
+      // compatibility proxy. Only replace a generated default on HarmonyOS.
+      final keepOhosUa = _usesOhosAvPlayer && _isLiveStream &&
+          headers.entries.any((e) =>
+              e.key.toLowerCase() == 'user-agent' && e.value.trim().isNotEmpty);
+      if (useAlternateLiveUa && !keepOhosUa) {
         headers.removeWhere((k, _) => k.toLowerCase() == 'user-agent');
         headers['User-Agent'] =
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';

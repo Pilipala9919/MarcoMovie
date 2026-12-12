@@ -318,6 +318,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     session.currentRate = rate;
     const payload: Record<string, Object> = {
       'type': 'rate',
+      'mediaGeneration': session.mediaGeneration,
       'rate': rate
     };
     session.streamHandler.emit(payload);
@@ -329,6 +330,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     }
     const payload: Record<string, Object> = {
       'type': 'state',
+      'mediaGeneration': session.mediaGeneration,
       'playing': session.playing,
       'buffering': session.buffering,
       'completed': session.completed
@@ -342,6 +344,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     }
     const payload: Record<string, Object> = {
       'type': 'position',
+      'mediaGeneration': session.mediaGeneration,
       'positionMs': Math.max(0, Math.trunc(session.positionMs)),
       'durationMs': Math.max(0, Math.trunc(session.durationMs)),
       'bufferedMs': Math.max(0, Math.trunc(session.bufferedMs))
@@ -359,6 +362,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     session.videoHeight = cleanHeight;
     const payload: Record<string, Object> = {
       'type': 'videoSize',
+      'mediaGeneration': session.mediaGeneration,
       'width': cleanWidth,
       'height': cleanHeight,
       'bitrate': Math.max(0, Math.trunc(session.bitrate))
@@ -374,6 +378,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     session.bufferingPercent = clamped;
     const payload: Record<string, Object> = {
       'type': 'bufferingPercent',
+      'mediaGeneration': session.mediaGeneration,
       'percent': clamped,
       'bitrate': Math.max(0, Math.trunc(session.bitrate)),
       'width': session.videoWidth,
@@ -388,6 +393,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     }
     const payload: Record<string, Object> = {
       'type': 'error',
+      'mediaGeneration': session.mediaGeneration,
       'code': Math.trunc(code),
       'message': message
     };
@@ -420,7 +426,6 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       eventChannel,
       streamHandler
     );
-    this.wireAvPlayerCallbacks(session);
     this.sessions.set(playerId, session);
 
     const created: Record<string, number> = {
@@ -430,11 +435,13 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     return created;
   }
 
-  private wireAvPlayerCallbacks(session: PlayerSession): void {
+  // Bind every callback to the media that registered it. Reading only the
+  // current generation at emit time would relabel late events as a new channel.
+  private wireAvPlayerCallbacks(session: PlayerSession, generation: number): void {
     const avPlayer: media.AVPlayer = session.avPlayer;
 
     avPlayer.on('stateChange', async (state: string, _reason: media.StateChangeReason) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       switch (state) {
@@ -443,6 +450,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
           try {
             await avPlayer.prepare();
           } catch (err) {
+            if (session.disposed || session.mediaGeneration !== generation) return;
             const error = err as BusinessError;
             session.playing = false;
             session.buffering = false;
@@ -487,7 +495,6 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
             session.positionMs = Math.trunc(avPlayer.currentTime);
           }
           this.emitPosition(session);
-          const generation: number = session.mediaGeneration;
           this.handleGetTracks(session.playerId).then((tracks: Array<Record<string, Object>>) => {
             if (!session.disposed && session.mediaGeneration === generation && tracks.length > 0) {
               const tracksPayload: Record<string, Object> = {
@@ -501,11 +508,11 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
           if (session.pendingAutoPlay) {
             try {
               await avPlayer.play();
-              if (!session.disposed && !session.pendingAutoPlay && avPlayer.state === 'playing') {
+              if (!session.disposed && session.mediaGeneration === generation && !session.pendingAutoPlay && avPlayer.state === 'playing') {
                 await this.enforcePause(session);
               }
             } catch (err) {
-              if (!session.disposed && session.pendingAutoPlay) {
+              if (!session.disposed && session.mediaGeneration === generation && session.pendingAutoPlay) {
                 const error = err as BusinessError;
                 this.emitError(
                   session,
@@ -546,11 +553,12 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
             // User tapped play while an earlier async pause() was still settling.
             try {
               await avPlayer.play();
-              if (!session.disposed && !session.pendingAutoPlay && avPlayer.state === 'playing') {
+              if (!session.disposed && session.mediaGeneration === generation && !session.pendingAutoPlay && avPlayer.state === 'playing') {
                 await this.enforcePause(session);
               }
               break;
             } catch (_resumeErr) {
+              if (session.disposed || session.mediaGeneration !== generation) return;
               session.pendingAutoPlay = false;
             }
           } else if (!wasAppPause) {
@@ -594,7 +602,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     });
 
     avPlayer.on('timeUpdate', (timeMs: number) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       session.positionMs = Math.max(0, Math.trunc(timeMs));
@@ -608,7 +616,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     });
 
     avPlayer.on('durationUpdate', (durationMs: number) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       session.durationMs = Math.max(0, Math.trunc(durationMs));
@@ -616,7 +624,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     });
 
     avPlayer.on('bufferingUpdate', (infoType: media.BufferingInfoType, value: number) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       if (infoType === media.BufferingInfoType.BUFFERING_START) {
@@ -636,25 +644,20 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       } else if (infoType === media.BufferingInfoType.BUFFERING_PERCENT) {
         const pct: number = Math.min(100, Math.max(0, value));
         this.emitBufferingPercent(session, pct);
-        if (session.durationMs > 0) {
-          session.bufferedMs = Math.max(
-            session.bufferedMs,
-            Math.trunc((session.durationMs * pct) / 100)
-          );
-          this.emitPosition(session);
-        }
+        // Refill progress is not a position in the title. CACHED_DURATION
+        // above is the native measurement of playable media ahead of the clock.
       }
     });
 
     avPlayer.on('videoSizeChange', (width: number, height: number) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       this.emitVideoSize(session, width, height);
     });
 
     avPlayer.on('speedDone', (speed: number) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       const actualRate: number = this.playbackSpeedToRate(speed as media.PlaybackSpeed);
@@ -662,7 +665,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     });
 
     avPlayer.on('error', (err: BusinessError) => {
-      if (session.disposed) {
+      if (session.disposed || session.mediaGeneration !== generation) {
         return;
       }
       session.playing = false;
@@ -724,6 +727,18 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     return cleanPath.endsWith('.m3u8') || cleanPath.endsWith('.m3u');
   }
 
+  private detachMediaCallbacks(session: PlayerSession): void {
+    session.avPlayer.off('stateChange');
+    session.avPlayer.off('timeUpdate');
+    session.avPlayer.off('durationUpdate');
+    session.avPlayer.off('bufferingUpdate');
+    session.avPlayer.off('videoSizeChange');
+    session.avPlayer.off('startRenderFrame');
+    session.avPlayer.off('subtitleUpdate');
+    session.avPlayer.off('speedDone');
+    session.avPlayer.off('error');
+  }
+
   private async handleOpen(
     playerId: number,
     url: string,
@@ -740,8 +755,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       throw new Error('OhosAvPlayer open requires a non-empty url');
     }
     if (session.mediaGeneration > 0) {
-      session.avPlayer.off('startRenderFrame');
-      session.avPlayer.off('subtitleUpdate');
+      this.detachMediaCallbacks(session);
     }
     session.mediaGeneration = mediaGeneration;
     if (session.avPlayer.state !== 'idle') {
@@ -750,6 +764,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     if (session.disposed || session.mediaGeneration !== mediaGeneration) {
       return false;
     }
+    this.wireAvPlayerCallbacks(session, mediaGeneration);
     this.observeMediaOutput(session, mediaGeneration);
     session.playing = false;
     session.buffering = true;
@@ -789,6 +804,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
         try {
           await session.avPlayer.setMediaSource(mediaSource, playbackStrategy);
         } catch (strategyErr) {
+          if (session.disposed || session.mediaGeneration !== mediaGeneration) return false;
           if (hasRequiredHeaders) {
             // Retry setMediaSource without optional strategy while strictly preserving required headers.
             const retrySource: media.MediaSource = media.createMediaSourceWithUrl(trimmedUrl, headers);
@@ -805,6 +821,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
           }
         }
       } catch (err) {
+        if (session.disposed || session.mediaGeneration !== mediaGeneration) return false;
         if (hasRequiredHeaders) {
           // NEVER strip required HTTP headers (e.g. Referer / User-Agent / Cookie) by falling back to bare url.
           const error = err as BusinessError;
@@ -834,6 +851,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     if (session.disposed || session.pauseEnforcementInFlight) {
       return;
     }
+    const generation: number = session.mediaGeneration;
     session.pauseEnforcementInFlight = true;
     try {
       if (!session.disposed && !session.pendingAutoPlay && session.avPlayer.state === 'playing') {
@@ -841,20 +859,21 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
         await session.avPlayer.pause();
       }
     } catch (_pauseErr) {
-      session.pauseRequestedByApp = false;
+      if (session.mediaGeneration === generation) session.pauseRequestedByApp = false;
       // Ignore pause race errors if player already transitioned to paused/stopped/error.
     } finally {
-      session.pauseEnforcementInFlight = false;
+      if (session.mediaGeneration === generation) session.pauseEnforcementInFlight = false;
     }
   }
 
   private async handlePlay(playerId: number): Promise<boolean> {
     const session: PlayerSession = this.requireSession(playerId);
+    const generation: number = session.mediaGeneration;
     session.pendingAutoPlay = true;
     const state: string = session.avPlayer.state;
     if (state === 'prepared' || state === 'paused' || state === 'completed') {
       await session.avPlayer.play();
-      if (!session.disposed && !session.pendingAutoPlay && session.avPlayer.state === 'playing') {
+      if (!session.disposed && session.mediaGeneration === generation && !session.pendingAutoPlay && session.avPlayer.state === 'playing') {
         await this.enforcePause(session);
       }
     }
@@ -997,15 +1016,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     session.eventChannel.setStreamHandler(null);
 
     try {
-      session.avPlayer.off('stateChange');
-      session.avPlayer.off('timeUpdate');
-      session.avPlayer.off('durationUpdate');
-      session.avPlayer.off('bufferingUpdate');
-      session.avPlayer.off('videoSizeChange');
-      session.avPlayer.off('startRenderFrame');
-      session.avPlayer.off('subtitleUpdate');
-      session.avPlayer.off('speedDone');
-      session.avPlayer.off('error');
+      this.detachMediaCallbacks(session);
     } catch (_err) {
       // Ignore listener detach errors during teardown.
     }

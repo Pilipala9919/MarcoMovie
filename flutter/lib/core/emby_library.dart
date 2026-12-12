@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
+import 'ohos_runtime.dart';
 
 /// Parsed components of an Emby server endpoint for structured form editing.
 class EmbyConnectionSpec {
@@ -755,6 +756,9 @@ class EmbyLibrary {
         if (token.isNotEmpty) r.headers.set('X-Emby-Token', token);
         if (currentBodyBytes != null) {
           r.headers.contentType = ContentType.json;
+          // Strict Emby gateways may reject chunked JSON with HTTP 400.
+          // Use the encoded byte count on each POST hop, never on a 303 GET.
+          if (OhosRuntime.isOhos) r.contentLength = currentBodyBytes.length;
           r.add(currentBodyBytes);
         }
         final candidateResp = await r.close();

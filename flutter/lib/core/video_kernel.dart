@@ -154,7 +154,10 @@ class OhosPlatformPlayer extends PlatformPlayer {
   /// (also exposed `@visibleForTesting` for deterministic unit tests).
   @visibleForTesting
   void handleNativeEvent(dynamic raw) {
-    if (_disposed || raw is! Map) return;
+    if (_disposed || _release != null || raw is! Map) return;
+    // Reject queued events from the previous stream, even for the same URL.
+    final origin = raw['mediaGeneration'];
+    if (origin != null && origin != _mediaGeneration) return;
     final event = Map<String, dynamic>.from(raw);
     final type = event['type']?.toString() ?? '';
     switch (type) {
@@ -400,9 +403,11 @@ class OhosPlatformPlayer extends PlatformPlayer {
       completed: false,
       buffering: true,
       position: media.start ?? Duration.zero,
+      buffer: media.start ?? Duration.zero,
       duration: Duration.zero,
     );
     playlistController.add(nextPlaylist);
+    bufferController.add(state.buffer);
     bufferingController.add(true);
 
     await _controlChannel.invokeMethod<void>('open', {
@@ -436,7 +441,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
   Future<void> play() async {
     final pid = _playerId;
     if (pid == null || _disposed) return;
+    final generation = _mediaGeneration;
     await _controlChannel.invokeMethod<void>('play', {'playerId': pid});
+    if (_disposed || generation != _mediaGeneration) return;
     state = state.copyWith(playing: true, completed: false);
     playingController.add(true);
   }
@@ -445,7 +452,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
   Future<void> pause() async {
     final pid = _playerId;
     if (pid == null || _disposed) return;
+    final generation = _mediaGeneration;
     await _controlChannel.invokeMethod<void>('pause', {'playerId': pid});
+    if (_disposed || generation != _mediaGeneration) return;
     state = state.copyWith(playing: false);
     playingController.add(false);
   }
@@ -457,7 +466,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
   Future<void> stop() async {
     final pid = _playerId;
     if (pid == null || _disposed) return;
+    final generation = _mediaGeneration;
     await _controlChannel.invokeMethod<void>('stop', {'playerId': pid});
+    if (_disposed || generation != _mediaGeneration) return;
     state = state.copyWith(playing: false, buffering: false);
     _hasRenderedFirstFrame = false;
     playingController.add(false);
@@ -469,11 +480,12 @@ class OhosPlatformPlayer extends PlatformPlayer {
     final pid = _playerId;
     if (pid == null || _disposed) return;
     final ms = math.max(0, duration.inMilliseconds);
+    final generation = _mediaGeneration;
     await _controlChannel.invokeMethod<void>('seek', {
       'playerId': pid,
       'positionMs': ms,
     });
-    if (_disposed) return;
+    if (_disposed || generation != _mediaGeneration) return;
     _clearCaption();
     final clamped = Duration(milliseconds: ms);
     state = state.copyWith(position: clamped);
