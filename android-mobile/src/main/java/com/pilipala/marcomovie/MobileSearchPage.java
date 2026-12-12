@@ -656,9 +656,7 @@ final class MobileSearchPage {
     }
 
     static int resolveSearchGridColumns(float rightPaneWidthDp) {
-        if (rightPaneWidthDp >= 560f) return 4;
-        if (rightPaneWidthDp >= 380f) return 3;
-        return 2;
+        return MobileLargeScreenPolicy.searchColumns(rightPaneWidthDp, 1f);
     }
 
     /** Pure-JVM reversible site filter toggle: tapping the active site returns {@code ""} (全部). */
@@ -1058,6 +1056,9 @@ final class MobileSearchPage {
         final Map<String, TextView> siteFilterChips = new LinkedHashMap<>();
         final long[] mountedStageQuerySeq = {-1L};
         final boolean[] mountedStageSidebar = {DEFAULT_SEARCH_SIDEBAR};
+        final int[] mountedStageColumns = {0};
+        final int[] mountedStageWidth = {0};
+        final int[] mountedSidebarWidth = {0};
         final Runnable[] runSearch = new Runnable[1];
         final int bottomPad = a.navigationBarHeight() + a.dp(106);
 
@@ -1157,18 +1158,27 @@ final class MobileSearchPage {
                             curFilter = "";
                         }
 
-                        boolean useSidebar =
-                                a.mobilePrefs()
-                                        .getBoolean(
-                                                Prefs.SEARCH_PLATFORM_SIDEBAR,
-                                                DEFAULT_SEARCH_SIDEBAR);
-                        float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
-                        float pageInnerDp = (a.windowWidth() / density) - 32f;
+                        float density = a.getResources().getDisplayMetrics().density;
+                        int measured = resultsStage.getWidth();
+                        if (measured <= 0) measured = Math.max(1, a.windowWidth() - a.dp(32));
+                        int stageWidth =
+                                Math.min(
+                                        measured,
+                                        a.dp(MobileLargeScreenPolicy.SEARCH_CONTENT_MAX_DP));
+                        int sidebarWidth =
+                                a.dp(
+                                        MobileLargeScreenPolicy.searchSidebarDp(
+                                                stageWidth / density,
+                                                a.mobilePrefs()
+                                                        .getBoolean(
+                                                                Prefs.SEARCH_PLATFORM_SIDEBAR,
+                                                                DEFAULT_SEARCH_SIDEBAR)));
+                        boolean useSidebar = sidebarWidth > 0;
                         int gridCols =
-                                useSidebar
-                                        ? resolveSearchGridColumns(
-                                                Math.max(180f, pageInnerDp - 104f))
-                                        : resolveSearchGridColumns(Math.max(220f, pageInnerDp));
+                                MobileLargeScreenPolicy.searchColumns(
+                                        (stageWidth - sidebarWidth - (useSidebar ? a.dp(4) : 0))
+                                                / density,
+                                        a.getResources().getConfiguration().fontScale);
                         IncrementalResultPlan.Diff diff =
                                 renderPlan.planUpdate(
                                         session.querySeq,
@@ -1176,11 +1186,11 @@ final class MobileSearchPage {
                                         useSidebar,
                                         session.exactMode,
                                         snapshot.size());
-                        boolean sameQueryAndPage =
-                                !diff.fullRebuild
-                                        && renderedQuerySeq[0] == session.querySeq
+                        boolean sameVisiblePage =
+                                renderedQuerySeq[0] == session.querySeq
                                         && renderedFilterKey[0].equals(curFilter)
                                         && renderedPageIdx[0] == session.resultPage;
+                        boolean sameQueryAndPage = !diff.fullRebuild && sameVisiblePage;
                         boolean userScrolledCurrentFullPage =
                                 sameQueryAndPage
                                         && renderedPageItemCount[0] >= RESULTS_PER_PAGE
@@ -1204,6 +1214,9 @@ final class MobileSearchPage {
                         boolean stageMountedForQuery =
                                 mountedStageQuerySeq[0] == session.querySeq
                                         && mountedStageSidebar[0] == useSidebar
+                                        && mountedStageColumns[0] == gridCols
+                                        && mountedStageWidth[0] == stageWidth
+                                        && mountedSidebarWidth[0] == sidebarWidth
                                         && filterContainerRef[0] != null
                                         && listContainerRef[0] != null;
 
@@ -1288,18 +1301,41 @@ final class MobileSearchPage {
                             return;
                         }
 
-                        final int preservedScrollY =
-                                sameQueryAndPage && listScrollRef[0] != null
+                        final int oldScrollY =
+                                sameVisiblePage && listScrollRef[0] != null
                                         ? listScrollRef[0].getScrollY()
                                         : 0;
+                        int firstVisibleItem = 0;
+                        int rowOffset = 0;
+                        LinearLayout oldRows = listContainerRef[0];
+                        if (oldScrollY > 0 && oldRows != null) {
+                            for (int i = 0; i < oldRows.getChildCount(); i++) {
+                                View row = oldRows.getChildAt(i);
+                                if (!"search-result-grid-row".equals(row.getTag())) break;
+                                firstVisibleItem = i * Math.max(1, mountedStageColumns[0]);
+                                rowOffset = Math.max(0, oldScrollY - row.getTop());
+                                if (row.getBottom() <= oldScrollY) continue;
+                                break;
+                            }
+                        }
+                        final int anchor = firstVisibleItem;
+                        final int offset = rowOffset;
                         resultsStage.removeAllViews();
                         siteFilterChips.clear();
                         pagerRowRef[0] = null;
                         mountedStageQuerySeq[0] = session.querySeq;
                         mountedStageSidebar[0] = useSidebar;
+                        mountedStageColumns[0] = gridCols;
+                        mountedStageWidth[0] = stageWidth;
+                        mountedSidebarWidth[0] = sidebarWidth;
                         if (useSidebar) {
                             LinearLayout split = a.row();
-                            resultsStage.addView(split, new FrameLayout.LayoutParams(-1, -1));
+                            resultsStage.addView(
+                                    split,
+                                    new FrameLayout.LayoutParams(
+                                            stageWidth,
+                                            -1,
+                                            Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
                             ScrollView leftSv = new ScrollView(a);
                             leftSv.setTag("search-site-scroll");
@@ -1336,7 +1372,7 @@ final class MobileSearchPage {
                                 siteFilterChips.put(sKey, chip);
                             }
                             leftSv.addView(leftCol);
-                            split.addView(leftSv, new LinearLayout.LayoutParams(a.dp(96), -1));
+                            split.addView(leftSv, new LinearLayout.LayoutParams(sidebarWidth, -1));
 
                             ScrollView rightSv = new ScrollView(a);
                             rightSv.setTag("search-result-scroll");
@@ -1361,7 +1397,12 @@ final class MobileSearchPage {
                             listScrollRef[0] = rightSv;
                         } else {
                             LinearLayout vBox = a.vertical();
-                            resultsStage.addView(vBox, new FrameLayout.LayoutParams(-1, -1));
+                            resultsStage.addView(
+                                    vBox,
+                                    new FrameLayout.LayoutParams(
+                                            stageWidth,
+                                            -1,
+                                            Gravity.TOP | Gravity.CENTER_HORIZONTAL));
 
                             HorizontalScrollView topHsv = new HorizontalScrollView(a);
                             topHsv.setHorizontalScrollBarEnabled(false);
@@ -1424,12 +1465,55 @@ final class MobileSearchPage {
                         renderedQuerySeq[0] = session.querySeq;
                         renderedFilterKey[0] = curFilter;
                         renderedPageIdx[0] = session.resultPage;
-                        if (preservedScrollY > 0 && listScrollRef[0] != null) {
+                        if (oldScrollY > 0 && listScrollRef[0] != null) {
                             final ScrollView svTarget = listScrollRef[0];
-                            svTarget.post(() -> svTarget.scrollTo(0, preservedScrollY));
+                            final LinearLayout newRows = listContainerRef[0];
+                            svTarget.addOnLayoutChangeListener(
+                                    new View.OnLayoutChangeListener() {
+                                        @Override
+                                        public void onLayoutChange(
+                                                View v,
+                                                int l,
+                                                int t,
+                                                int r,
+                                                int b,
+                                                int ol,
+                                                int ot,
+                                                int or,
+                                                int ob) {
+                                            v.removeOnLayoutChangeListener(this);
+                                            if (listScrollRef[0] != svTarget
+                                                    || renderedQuerySeq[0] != session.querySeq
+                                                    || renderedPageIdx[0] != session.resultPage
+                                                    || !renderedFilterKey[0].equals(
+                                                            session.selectedSiteFilter())) return;
+                                            int index =
+                                                    MobileLargeScreenPolicy.reflowResultRow(
+                                                            anchor,
+                                                            gridCols,
+                                                            newRows.getChildCount());
+                                            View row = newRows.getChildAt(index);
+                                            if (row == null) return;
+                                            int clamped =
+                                                    Math.min(
+                                                            offset,
+                                                            Math.max(0, row.getHeight() - 1));
+                                            svTarget.scrollTo(
+                                                    0, Math.max(0, row.getTop() + clamped));
+                                        }
+                                    });
                         }
                     }
                 };
+
+        resultsStage.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (r - l == or - ol || r <= l || displayedSession[0] == null) return;
+                    resultsStage.post(
+                            () -> {
+                                if (UiCompat.isAttached(resultsStage)) rebuildResults.run();
+                            });
+                });
 
         stopBtn.setOnClickListener(
                 v -> {
@@ -2163,7 +2247,7 @@ final class MobileSearchPage {
                 AiBetaGate.isUnlocked(a)
                         && a.mobilePrefs().getBoolean(Prefs.AI_CLEAN_SEARCH, false);
         boolean animateBatch = fromIndex > 0 && !MobileMotion.isReduced(a);
-        int cols = Math.max(2, columns);
+        int cols = Math.max(1, columns);
         int gapPx = a.dp(8);
 
         LinearLayout currentRow = null;
@@ -2195,6 +2279,7 @@ final class MobileSearchPage {
             }
             if (currentRow == null || currentRow.getChildCount() >= cols) {
                 currentRow = a.row();
+                currentRow.setTag("search-result-grid-row");
                 currentRow.setBaselineAligned(false);
                 LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
                 rlp.bottomMargin = gapPx;

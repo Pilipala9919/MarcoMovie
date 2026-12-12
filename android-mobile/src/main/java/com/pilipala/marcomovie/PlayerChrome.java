@@ -1831,7 +1831,7 @@ final class PlayerChrome {
         }
         int width = safe.width(), height = safe.height();
         boolean mobileLandscape = !a.isTvDevice() && !portrait;
-        boolean compact = !a.isTvDevice() && (mobileLandscape || height < a.dp(440));
+        boolean compact = !a.isTvDevice() && height < a.dp(440);
         if (!a.isTvDevice()) {
             int padRight = measuredWidth - safe.right;
             int padBottom = measuredHeight - safe.bottom;
@@ -1977,7 +1977,9 @@ final class PlayerChrome {
             // Full-width Top Bar, unobstructed right half, horizontal bottom Deck (progress above
             // dock)
             int sideMargin = Math.min(a.dp(compact ? 16 : 14), Math.max(a.dp(10), width / 24));
-            int deckWidth = Math.max(a.dp(140), width - sideMargin * 2);
+            int deckWidth =
+                    MobileLargeScreenPolicy.playerDeckWidth(
+                            width, sideMargin, a.dp(compact ? 860 : 760));
             dock.setPadding(0, 0, 0, 0);
             int dockBottom = a.dp(compact ? 6 : 12);
             place(

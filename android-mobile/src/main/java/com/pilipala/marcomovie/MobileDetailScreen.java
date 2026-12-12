@@ -1088,6 +1088,47 @@ final class MobileDetailScreen {
                         heroCopyCol.addView(playBtnWrap, heroPlayLp);
                     }
 
+                    // Keep readable line lengths on a wide tablet; under the hero the
+                    // metadata and episode browser can share the same vertical viewport.
+                    int edgeLeft = padL;
+                    int edgeRight = padR;
+                    int rawInner = Math.max(0, spec.windowWidthPx - edgeLeft - edgeRight);
+                    int extra =
+                            wideTablet && !playingInline
+                                    ? Math.max(
+                                            0,
+                                            rawInner
+                                                    - a.dp(
+                                                            MobileLargeScreenPolicy
+                                                                    .DETAIL_CONTENT_MAX_DP))
+                                    : 0;
+                    int bodyLeft = edgeLeft + extra / 2;
+                    int bodyRight = edgeRight + extra - extra / 2;
+                    boolean splitBody =
+                            wideTablet
+                                    && !playingInline
+                                    && MobileLargeScreenPolicy.splitDetailContent(
+                                            (spec.windowWidthPx - bodyLeft - bodyRight)
+                                                    / spec.density,
+                                            spec.fontScale);
+                    LinearLayout detailMeta = lowerBody;
+                    LinearLayout detailEpisodes = lowerBody;
+                    if (splitBody) {
+                        LinearLayout bodyLanes = a.row();
+                        bodyLanes.setTag("detail-tablet-content-columns");
+                        bodyLanes.setBaselineAligned(false);
+                        bodyLanes.setGravity(Gravity.TOP);
+                        detailMeta = a.vertical();
+                        detailEpisodes = a.vertical();
+                        LinearLayout.LayoutParams metaLp =
+                                new LinearLayout.LayoutParams(0, -2, 0.36f);
+                        metaLp.rightMargin = a.dp(28);
+                        bodyLanes.addView(detailMeta, metaLp);
+                        bodyLanes.addView(
+                                detailEpisodes, new LinearLayout.LayoutParams(0, -2, 0.64f));
+                        lowerBody.addView(bodyLanes, new LinearLayout.LayoutParams(-1, -2));
+                    }
+
                     // Lower Body Surface
                     GradientDrawable lowerSheetBg = new GradientDrawable();
                     lowerSheetBg.setColor(p.bgCanvas);
@@ -1097,31 +1138,31 @@ final class MobileDetailScreen {
                     lowerBody.setBackground(lowerSheetBg);
                     disableClippingCompat(lowerBody);
                     lowerBody.setPadding(
-                            padL, playingInline ? 0 : a.dp(18), padR, safeB + a.dp(40));
+                            bodyLeft, playingInline ? 0 : a.dp(18), bodyRight, safeB + a.dp(40));
 
                     ratingScroll.setVisibility(playingInline ? View.GONE : View.VISIBLE);
                     LinearLayout.LayoutParams ratingLp = new LinearLayout.LayoutParams(-1, -2);
                     ratingLp.bottomMargin = a.dp(14);
-                    lowerBody.addView(ratingScroll, ratingLp);
+                    detailMeta.addView(ratingScroll, ratingLp);
 
                     if (!embedPlayInHero) {
                         playBtnWrap.setVisibility(playingInline ? View.GONE : View.VISIBLE);
-                        lowerBody.addView(playBtnWrap, new LinearLayout.LayoutParams(-1, -2));
+                        detailMeta.addView(playBtnWrap, new LinearLayout.LayoutParams(-1, -2));
                     }
 
                     LinearLayout.LayoutParams synLp = new LinearLayout.LayoutParams(-1, -2);
                     synLp.topMargin = a.dp(14);
                     if (!playingInline) {
-                        lowerBody.addView(synopsisWrap, synLp);
+                        detailMeta.addView(synopsisWrap, synLp);
                     }
 
                     if (!loadingDetached[0]) {
-                        lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
+                        detailEpisodes.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
                     }
 
                     LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(-1, -2);
-                    detailsLp.topMargin = playingInline ? 0 : a.dp(16);
-                    lowerBody.addView(detailsBody, detailsLp);
+                    detailsLp.topMargin = playingInline || splitBody ? 0 : a.dp(16);
+                    detailEpisodes.addView(detailsBody, detailsLp);
 
                     if (playingInline) {
                         lowerBody.addView(synopsisWrap, synLp);

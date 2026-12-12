@@ -314,9 +314,72 @@ public final class MobilePostureLayoutChecks {
                         && !p1280.detailHeroTitleCentered
                         && p1280.homeHeroShowInlineActions
                         && p1280.homeHeroWidthPx == dp(1280 - 94, d)
-                        && p1280.homeHeroHeightPx <= Math.round(dp(800, d) * 0.72f)
-                        && p1280.detailHeroHeightPx <= Math.round(dp(800, d) * 0.74f),
+                        && p1280.homeHeroHeightPx <= Math.round(dp(800, d) * 0.64f)
+                        && p1280.detailHeroHeightPx <= dp(500, d),
                 "Viewport 8 (1280x800dp): TABLET_LANDSCAPE 16:9 stage leaves next-shelf peek room");
+
+        check(
+                MobileLargeScreenPolicy.splitDetailContent(840, 1f)
+                        && !MobileLargeScreenPolicy.splitDetailContent(640, 1f)
+                        && !MobileLargeScreenPolicy.splitDetailContent(840, 1.6f)
+                        && MobileLargeScreenPolicy.splitDetailContent(1000, 1.6f),
+                "Tablet detail only splits when the effective reading lanes fit text");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(355, true) == 0
+                        && MobileLargeScreenPolicy.searchSidebarDp(880, true) == 156
+                        && MobileLargeScreenPolicy.searchSidebarDp(1024, false) == 0
+                        && MobileLargeScreenPolicy.searchColumns(200, 1f) == 1
+                        && MobileLargeScreenPolicy.searchColumns(1040, 1f) == 7
+                        && MobileLargeScreenPolicy.searchColumns(850, 1.6f) == 5,
+                "Search uses measured columns and never forces a sidebar on narrow windows");
+        check(
+                MobileLargeScreenPolicy.reflowResultRow(12, 5, 12) == 2
+                        && MobileLargeScreenPolicy.reflowResultRow(97, 5, 3) == 2
+                        && MobileLargeScreenPolicy.reflowResultRow(7, 0, 0) == 0,
+                "Results reflow tracks the first visible item instead of a raw pixel position");
+        check(
+                MobileLargeScreenPolicy.homeExtraColumns(800) == 0
+                        && MobileLargeScreenPolicy.homeExtraColumns(1070) == 2
+                        && MobileLargeScreenPolicy.playerDeckWidth(1440, 16, 860) == 860
+                        && MobileLargeScreenPolicy.playerDeckWidth(320, 14, 760) == 292
+                        && MobileLargeScreenPolicy.playerDeckWidth(5, 14, 760) == 0,
+                "Wide shelves add columns and playback controls have a max width");
+
+        FoldFeatureInfo flatInner =
+                new FoldFeatureInfo(
+                        true,
+                        new RectPx(dp(450, d), 0, dp(450, d), dp(880, d)),
+                        FoldFeatureInfo.ORIENTATION_VERTICAL,
+                        FoldFeatureInfo.STATE_FLAT,
+                        FoldFeatureInfo.TYPE_FOLD,
+                        false,
+                        FoldFeatureInfo.OCCLUSION_NONE);
+        WindowSnapshot opened = snapDp(900, 880, d, 1f, stdBars, InsetsPx.EMPTY, flatInner, false);
+        WindowSnapshot cover =
+                snapDp(390, 840, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        WindowSnapshot split =
+                snapDp(520, 750, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, true);
+        check(
+                MobilePostureLayout.compute(opened, 0, 0, 0, 0).posture == Posture.NEAR_SQUARE_INNER
+                        && MobilePostureLayout.compute(cover, 0, 0, 0, 0).posture
+                                == Posture.COMPACT_PORTRAIT
+                        && MobilePostureLayout.compute(split, 0, 0, 0, 0).posture
+                                == Posture.SPLIT_COMPACT,
+                "OS fold metadata recognizes a wide square inner screen; cover and split remain compact");
+        check(
+                MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_AUTO, true, s1280)
+                                == MobileRootShell.DOCK_POS_LEFT
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_AUTO, true, opened)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_RIGHT, true, cover)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_RIGHT, true, s1280)
+                                == MobileRootShell.DOCK_POS_RIGHT,
+                "Automatic dock follows the live shape and lets a supported wide manual choice win");
 
         // 8b. 1024x768 with 94dp rail -> stageW=930dp, true 16:9 = 523dp (< 72% of 768 = 553dp)
         Spec p1024 =

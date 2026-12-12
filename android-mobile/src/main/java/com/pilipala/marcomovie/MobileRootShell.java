@@ -350,19 +350,39 @@ final class MobileRootShell {
         }
     }
 
+    static int resolveDockPositionForSnapshot(
+            int preference, boolean largeDevice, MobileWindowState.WindowSnapshot snapshot) {
+        MobilePostureLayout.Spec layout = MobilePostureLayout.compute(snapshot, 0, 0, 0, 0);
+        float widthDp = layout.safeRectPx.width() / layout.density;
+        float heightDp = layout.safeRectPx.height() / layout.density;
+        if (largeDevice
+                && widthDp >= 600f
+                && heightDp >= 480f
+                && preference >= DOCK_POS_BOTTOM
+                && preference <= DOCK_POS_RIGHT) {
+            return preference;
+        }
+        // The unfolded near-square layout gets its width back for both cabins. A tablet in
+        // a narrow split window (or a foldable cover) must not inherit the wide device rail.
+        return layout.posture == MobilePostureLayout.Posture.TABLET_LANDSCAPE
+                        && widthDp >= 760f
+                        && heightDp >= 480f
+                ? DOCK_POS_LEFT
+                : DOCK_POS_BOTTOM;
+    }
+
     private static int currentEffectiveDockPosition(MainActivity a) {
         if (a != null && a.windowTracker != null) {
             MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
             if (snap != null && snap.widthPx > 0 && snap.heightPx > 0) {
                 float widthDp = snap.widthDp();
                 float heightDp = snap.heightDp();
-                boolean portrait = snap.widthPx < snap.heightPx;
                 int pref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
                 boolean tabletOrFold =
                         isTabletOrFoldable(a)
                                 || Math.min(widthDp, heightDp) >= 540f
                                 || snap.foldFeature.present;
-                return resolveDockPosition(pref, tabletOrFold, widthDp, portrait);
+                return resolveDockPositionForSnapshot(pref, tabletOrFold, snap);
             }
         }
         float density =
@@ -2177,8 +2197,9 @@ final class MobileRootShell {
                                                     () -> {
                                                         if (handleRef[0] != null)
                                                             handleRef[0].dismiss();
-                                                        SourcePicker.commitSelectedSiteForCrashGuard(
-                                                                a, s.key);
+                                                        SourcePicker
+                                                                .commitSelectedSiteForCrashGuard(
+                                                                        a, s.key);
                                                         activeSite = s;
                                                         switchTab(TAB_HOME);
                                                     },
@@ -2190,7 +2211,8 @@ final class MobileRootShell {
                                                                         isPref
                                                                                 ? ""
                                                                                 : SourcePreferences
-                                                                                        .identity(s))
+                                                                                        .identity(
+                                                                                                s))
                                                                 .apply();
                                                         a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
                                                         if (rebuildCards[0] != null)

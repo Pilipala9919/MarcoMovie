@@ -2089,7 +2089,11 @@ final class MobileHomePage {
             target = wide ? 5 : 3;
         }
         int maxCols = Math.max(2, (int) ((Math.max(240f, contentWidthDp) - 32f) / 76f));
-        return Math.max(2, Math.min(target, maxCols));
+        return Math.max(
+                2,
+                Math.min(
+                        target + MobileLargeScreenPolicy.homeExtraColumns(contentWidthDp),
+                        maxCols));
     }
 
     private static void applyFirstShelfInk(

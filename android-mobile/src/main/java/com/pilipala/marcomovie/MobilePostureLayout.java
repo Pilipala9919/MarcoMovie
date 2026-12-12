@@ -653,9 +653,14 @@ public final class MobilePostureLayout {
                     false);
         }
 
-        // Priority 5: Near-square inner screen (600dp <= w < 840dp, aspect in [0.80, 1.25]) with
-        // real per-column capacity check.
-        if (wDp >= 600f && wDp < 840f && aspect >= 0.80f && aspect <= 1.25f) {
+        // A flat fold reported by the OS can be wider than the geometry-only foldable band.
+        // When the OEM does not report a fold, use the compact near-square window heuristic.
+        boolean flatInnerHint =
+                ff.present
+                        && ff.state == FoldFeatureInfo.STATE_FLAT
+                        && !ff.isActiveFoldOrHinge()
+                        && !safeSnap.inMultiWindow;
+        if (wDp >= 600f && (wDp < 840f || flatInnerHint) && aspect >= 0.80f && aspect <= 1.25f) {
             final float colCapacityDp = (usableWDp - 16f) / 2f;
             final boolean fitsDualCabin = colCapacityDp >= 316f && usableHDp >= 500f;
 
@@ -838,8 +843,20 @@ public final class MobilePostureLayout {
         if ((wDp >= 840f || (wDp >= 600f && aspect > 1.25f)) && w >= h && hDp >= 480f) {
             int stageW = safeRect.width();
             int true16x9H = Math.round(stageW * 9f / 16f);
-            int homeHeroH = clampSafe(true16x9H, dpToPx(400f, density), Math.round(h * 0.72f));
-            int detailHeroH = clampSafe(true16x9H, dpToPx(380f, density), Math.round(h * 0.74f));
+            // On very wide windows, reserve space for a whole shelf header plus
+            // a visible row; the 16:9 artwork crops inside this stage.
+            int homeHeroH =
+                    stageW / density >= 1050f
+                            ? Math.min(
+                                    true16x9H,
+                                    Math.min(dpToPx(520f, density), Math.round(h * 0.64f)))
+                            : clampSafe(true16x9H, dpToPx(400f, density), Math.round(h * 0.72f));
+            int detailHeroH =
+                    stageW / density >= 1050f
+                            ? Math.min(
+                                    true16x9H,
+                                    Math.min(dpToPx(500f, density), Math.round(h * 0.66f)))
+                            : clampSafe(true16x9H, dpToPx(380f, density), Math.round(h * 0.74f));
             int titleMaxW =
                     boundTitleWidth(
                             dpToPx(480f, density),
