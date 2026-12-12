@@ -159,6 +159,7 @@ final class MobileInlinePlayer {
                 public void run() {
                     if (closed || player == null || !prepared) return;
                     try {
+                        a.syncAutoPip();
                         int pos = player.getCurrentPosition();
                         int dur = player.getDuration();
                         if (pos > 0) lastKnownPosMs = pos;
@@ -838,7 +839,20 @@ final class MobileInlinePlayer {
         retryLbl.setText("查看 UC 官方分享");
     }
 
+    boolean isActiveForPip() {
+        return !closed
+                && !pausedForBackground
+                && resolvedEpisode != null
+                && PlaybackController.canHandoffLivePlayer(player, prepared)
+                && player.isPlaying();
+    }
+
+    void expandForPip() {
+        if (isActiveForPip()) expandToFullscreen();
+    }
+
     private void syncPlayPauseVisual(boolean playing) {
+        if (a != null && a.inlinePlayer == this) a.syncAutoPip();
         if (playPauseIcon != null) {
             playPauseIcon.setIcon(playing ? MobileIcons.IC_PAUSE : MobileIcons.IC_PLAY);
         }
@@ -1292,9 +1306,6 @@ final class MobileInlinePlayer {
 
         if (retainedSurface != null && retainedSurface.isReadyForAdoption()) {
             replaceSurfaceOutput(new VideoOutput(a, true, retainedSurface));
-            if (surfaceView != null) {
-                surfaceView.setHdrContent(livePlayer.isHdrVideo());
-            }
         } else {
             if (retainedSurface != null) {
                 retainedSurface.releaseIfUnconsumed();
@@ -1304,9 +1315,6 @@ final class MobileInlinePlayer {
                     && surfaceView.usesSurfaceView()) {
                 replaceSurfaceOutput(new VideoOutput(a, true));
             }
-            if (surfaceView != null) {
-                surfaceView.setHdrContent(livePlayer.isHdrVideo());
-            }
             if (renderSurface != null && renderSurface.isValid()) {
                 livePlayer.setSurface(renderSurface);
                 if (surfaceWidth > 0 && surfaceHeight > 0) {
@@ -1315,6 +1323,7 @@ final class MobileInlinePlayer {
             }
         }
 
+        updateInlineHdr(livePlayer, livePlayer.isHdrVideo());
         boolean shouldPlay = !paused && allowBackgroundAudio();
         if (shouldPlay) {
             if (!livePlayer.isPlaying()) {
@@ -1498,6 +1507,7 @@ final class MobileInlinePlayer {
                                                     return;
                                                 }
                                                 prepared = true;
+                                                updateInlineHdr(p, p.isHdrVideo());
                                                 hideInlineStatus();
                                                 float spd = a.prefs.getFloat(Prefs.PLAY_SPEED, 1f);
                                                 if (Math.abs(spd - 1f) > 0.02f) p.setSpeed(spd);
@@ -1562,18 +1572,29 @@ final class MobileInlinePlayer {
                 });
     }
 
+    private void updateInlineHdr(MoviePlayer source, boolean hdr) {
+        if (closed || player != source || surfaceView == null || a.inlinePlayer != this) return;
+        surfaceView.setHdrContent(hdr);
+        VideoOutput.setWindowHdrMode(
+                a, hdr && surfaceView.usesSurfaceView() && source.outputsHdrSurface());
+    }
+
     private void bindInlineRuntimeListeners(
             final MoviePlayer mp,
             final Cms.Episode ep,
             final PlaybackController.EnginePlan actualPlan,
             final String effective,
             final int serial) {
+        mp.setOnHdrChangedListener(
+                hdr -> {
+                    if (serial == loadSerial) updateInlineHdr(mp, hdr);
+                });
         mp.setOnCompletionListener(
                 p -> {
                     if (closed || serial != loadSerial || player != mp) {
                         return;
                     }
-                    stepNextEpisode();
+                    if (!stepNextEpisode()) a.syncAutoPip();
                 });
         mp.setOnErrorListener(
                 (p, what, extra) -> {
@@ -2026,8 +2047,10 @@ final class MobileInlinePlayer {
 
     private void releaseInternalPlayer(boolean preserveLeasesForHandoff) {
         loadSerial++;
+        if (a.inlinePlayer == this) VideoOutput.setWindowHdrMode(a, false);
         a.ui.removeCallbacks(ticker);
         prepared = false;
+        a.syncAutoPip();
         activeEnginePlan = null;
         checkpointPolicy.reset();
         if (player != null) {

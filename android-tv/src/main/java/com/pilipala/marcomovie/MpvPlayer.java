@@ -502,6 +502,7 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile int width;
     private volatile int height;
     private volatile double positionSec;
+    private volatile int cacheEndMs;
     private volatile double durationSec;
     private volatile boolean mpvSeeking;
     private volatile long mpvPendingSeekGen;
@@ -556,6 +557,7 @@ public final class MpvPlayer extends MoviePlayer {
             new MPVLib.EventObserver() {
                 @Override
                 public void eventProperty(String property) {
+                    if ("demuxer-cache-time".equals(property)) cacheEndMs = 0;
                     if (!released && "track-list".equals(property)) {
                         main.post(MpvPlayer.this::refreshTrackSnapshot);
                     }
@@ -585,6 +587,8 @@ public final class MpvPlayer extends MoviePlayer {
                     if (released) return;
                     if ("time-pos".equals(property) && value >= 0) {
                         positionSec = value;
+                    } else if ("demuxer-cache-time".equals(property)) {
+                        cacheEndMs = HudBuffer.cacheEnd(value);
                     } else if ("duration".equals(property) && value > 0) {
                         durationSec = value;
                     }
@@ -870,6 +874,7 @@ public final class MpvPlayer extends MoviePlayer {
                 initialized = true;
                 MPVLib.addObserver(observer);
                 MPVLib.observeProperty("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
+                MPVLib.observeProperty("demuxer-cache-time", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
                 MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
@@ -1273,6 +1278,7 @@ public final class MpvPlayer extends MoviePlayer {
                     trackSnapshot = null;
                     trackGeneration++;
                     eofReached = false;
+                    cacheEndMs = 0;
                     positionSec = 0;
                     durationSec = 0;
                     fileLoadedMs = -1L;
@@ -1439,6 +1445,7 @@ public final class MpvPlayer extends MoviePlayer {
     public void seekTo(int ms) {
         onMain(
                 () -> {
+                    cacheEndMs = 0;
                     checkState();
                     int clamped = Math.max(0, ms);
                     int prePos = getCurrentPosition();
@@ -1477,6 +1484,11 @@ public final class MpvPlayer extends MoviePlayer {
     public boolean isPlaying() {
         Boolean requested = pendingPause;
         return !released && prepared && !(requested != null ? requested : paused);
+    }
+
+    @Override
+    public int getBufferedPosition() {
+        return released || !prepared ? 0 : cacheEndMs;
     }
 
     @Override

@@ -34,6 +34,10 @@ import org.json.JSONObject;
  */
 final class TvSeriesScrapeDialog {
 
+    // Only the most recent action in the currently visible scrape dialog may bind a work.
+    private static final java.util.concurrent.atomic.AtomicLong REQUEST =
+            new java.util.concurrent.atomic.AtomicLong();
+
     private static final OkHttpClient HTTP =
             new OkHttpClient.Builder()
                     .connectTimeout(6, TimeUnit.SECONDS)
@@ -79,6 +83,7 @@ final class TvSeriesScrapeDialog {
             String src = "bangumi".equals(source) ? "Bangumi" : "豆瓣";
             StringBuilder sb = new StringBuilder();
             sb.append("[").append(src).append("] ").append(title);
+            sb.append("movie".equals(kind) ? " · 电影" : " · 剧集");
             if (!year.isEmpty()) sb.append(" (").append(year).append(")");
             if (score > 0.1) sb.append(String.format(Locale.US, " · %.1f分", score));
             if (totalEpisodes > 0) sb.append(" · ").append(totalEpisodes).append("集");
@@ -234,6 +239,7 @@ final class TvSeriesScrapeDialog {
             row.setOnFocusChangeListener((v, f) -> refreshRows.run());
             row.setOnClickListener(
                     v -> {
+                        REQUEST.incrementAndGet();
                         SeriesScrapeStore.OverrideRecord rec = recordRef[0];
                         final Runnable onSubUpdated =
                                 () -> {
@@ -241,7 +247,19 @@ final class TvSeriesScrapeDialog {
                                     if (onUpdated != null) onUpdated.run();
                                 };
                         if (which == 0) {
-                            showMetadataSearchPrompt(a, site, video, line, rec, onSubUpdated);
+                            showMetadataSearchPrompt(
+                                    a,
+                                    site,
+                                    video,
+                                    line,
+                                    rec,
+                                    () -> {
+                                        SeriesScrapeStore.OverrideRecord saved =
+                                                SeriesScrapeStore.load(
+                                                        a, siteKey, videoId, rawTitle);
+                                        if (saved != null) recordRef[0] = saved;
+                                        onSubUpdated.run();
+                                    });
                         } else if (which == 1) {
                             showOffsetPicker(a, siteKey, videoId, rawTitle, rec, onSubUpdated);
                         } else if (which == 2) {
@@ -301,6 +319,7 @@ final class TvSeriesScrapeDialog {
                         .setNegativeButton("关闭", null)
                         .show();
         dialogHolder[0] = dialog;
+        dialog.setOnDismissListener(ignored -> REQUEST.incrementAndGet());
     }
 
     private static String buildStatusSummary(
@@ -533,6 +552,10 @@ final class TvSeriesScrapeDialog {
             final Cms.Line line,
             final SeriesScrapeStore.OverrideRecord record,
             final Runnable onUpdated) {
+        if (a.privateMode) {
+            a.toast("隐私模式下不联网刮削");
+            return;
+        }
         final String defaultQuery =
                 !record.matchedTitle.isEmpty()
                         ? record.matchedTitle
@@ -555,15 +578,20 @@ final class TvSeriesScrapeDialog {
 
         new AppDialog.Builder(a)
                 .setTitle("搜索并刮削剧集元数据")
-                .setMessage("将同时检索豆瓣与 Bangumi，获取正确剧名、海报、评分及官方分集标题。")
+                .setMessage("自动匹配仅绑定片名、类型、年份和季数一致的唯一作品。已有绑定或结果不确定时，请手动选片。")
                 .setView(box)
                 .setPositiveButton(
-                        "开始刮削",
+                        "手动选片",
                         (d, w) -> {
                             String q = input.getText().toString().trim();
                             if (q.isEmpty()) q = defaultQuery;
-                            runMetadataSearch(a, site, video, q, record, onUpdated);
+                            runMetadataSearch(a, site, video, q, record, onUpdated, false);
                         })
+                .setNeutralButton(
+                        "自动匹配",
+                        (d, w) ->
+                                runMetadataSearch(
+                                        a, site, video, defaultQuery, record, onUpdated, true))
                 .setNegativeButton("取消", null)
                 .setDefaultFocusButton(DialogInterface.BUTTON_POSITIVE)
                 .show();
@@ -575,7 +603,12 @@ final class TvSeriesScrapeDialog {
             final Cms.Video video,
             final String query,
             final SeriesScrapeStore.OverrideRecord record,
-            final Runnable onUpdated) {
+            final Runnable onUpdated,
+            boolean auto) {
+        final long request = REQUEST.incrementAndGet();
+        final String kind = mediaKind(video);
+        final String year = sourceYear(video.title, video.year);
+        final int count = episodeCount(video);
         a.toast("正在刮削「" + query + "」…");
         final int ticket = a.generation;
         final String siteKey = site != null && site.key != null ? site.key : "";
@@ -584,20 +617,45 @@ final class TvSeriesScrapeDialog {
 
         a.worker.execute(
                 () -> {
-                    final List<MediaCandidate> candidates = searchDoubanAndBangumi(query);
+                    final List<MediaCandidate> candidates =
+                            searchDoubanAndBangumi(query, year, !"movie".equals(kind), count);
                     a.ui.post(
                             () -> {
-                                if (a.isFinishing() || ticket != a.generation) return;
+                                if (a.isFinishing()
+                                        || ticket != a.generation
+                                        || request != REQUEST.get()
+                                        || a.privateMode) return;
                                 if (candidates.isEmpty()) {
                                     a.toast("未检索到匹配作品，可缩短剧名关键词重试");
                                     return;
                                 }
+                                MediaCandidate exact =
+                                        uniqueExact(rawTitle, year, kind, candidates);
+                                if (auto
+                                        && exact != null
+                                        && record.isEmpty()
+                                        && !SeriesScrapeStore.primaryKey(siteKey, videoId)
+                                                .isEmpty()) {
+                                    applyCandidateAsync(
+                                            a, siteKey, videoId, rawTitle, video, exact, record,
+                                            onUpdated, request, true);
+                                    return;
+                                }
                                 String[] labels = new String[candidates.size()];
                                 for (int i = 0; i < candidates.size(); i++) {
-                                    labels[i] = candidates.get(i).displayLabel();
+                                    MediaCandidate c = candidates.get(i);
+                                    String state =
+                                            c.source.equals(record.metadataSource)
+                                                            && c.subjectId.equals(record.subjectId)
+                                                    ? "已绑定 · "
+                                                    : c == exact ? "精确匹配 · " : "";
+                                    labels[i] = state + c.displayLabel();
                                 }
                                 new AppDialog.Builder(a)
-                                        .setTitle("选择正确匹配作品（" + candidates.size() + "）")
+                                        .setTitle(
+                                                auto
+                                                        ? "未自动更改，请确认作品"
+                                                        : "选择正确匹配作品（" + candidates.size() + "）")
                                         .setWide(true)
                                         .setItems(
                                                 labels,
@@ -610,7 +668,9 @@ final class TvSeriesScrapeDialog {
                                                                 video,
                                                                 candidates.get(idx),
                                                                 record,
-                                                                onUpdated))
+                                                                onUpdated,
+                                                                request,
+                                                                false))
                                         .setNegativeButton("取消", null)
                                         .show();
                             });
@@ -624,8 +684,13 @@ final class TvSeriesScrapeDialog {
             final String rawTitle,
             final Cms.Video video,
             final MediaCandidate cand,
-            final SeriesScrapeStore.OverrideRecord record,
-            final Runnable onUpdated) {
+            final SeriesScrapeStore.OverrideRecord original,
+            final Runnable onUpdated,
+            long request,
+            boolean auto) {
+        if (a.privateMode || a.isFinishing() || REQUEST.get() != request) return;
+        final int ticket = a.generation;
+        final SeriesScrapeStore.OverrideRecord record = original.copy();
         a.toast("正在同步「" + cand.title + "」分集信息…");
         a.worker.execute(
                 () -> {
@@ -659,6 +724,15 @@ final class TvSeriesScrapeDialog {
                         }
                     }
 
+                    if (auto && !cand.year.equals(year)) {
+                        a.ui.post(
+                                () -> {
+                                    if (request == REQUEST.get()
+                                            && ticket == a.generation
+                                            && !a.isFinishing()) a.toast("年份不一致，未自动绑定，请手动选片");
+                                });
+                        return;
+                    }
                     boolean sameWork =
                             cand.subjectId.equals(record.subjectId)
                                     && cand.source.equals(record.metadataSource);
@@ -671,13 +745,13 @@ final class TvSeriesScrapeDialog {
                     record.doubanScore = score;
                     record.totalEpisodes = totalEps;
                     record.danmuTitleOverride = cand.title;
-                    if (!epTitles.isEmpty()) {
+                    if (!sameWork || !epTitles.isEmpty()) {
                         record.officialEpisodeTitles.clear();
                         record.officialEpisodeTitles.putAll(epTitles);
                     }
-                    String backdropUrl = record.backdropUrl;
+                    String backdropUrl = sameWork ? record.backdropUrl : "";
                     String logoUrl = "";
-                    if (TvTmdbArtworkClient.hasValidApiKey(a)) {
+                    if (!auto && TvTmdbArtworkClient.hasValidApiKey(a)) {
                         TvTmdbArtworkClient.ArtworkResult tmdb =
                                 TvTmdbArtworkClient.resolveArtwork(
                                         a, cand.title, year, !"movie".equals(cand.kind));
@@ -686,7 +760,7 @@ final class TvSeriesScrapeDialog {
                             if (tmdb.hasLogo()) logoUrl = tmdb.logoUrl;
                         }
                     }
-                    if (logoUrl.isEmpty()) {
+                    if (!auto && logoUrl.isEmpty()) {
                         String galleryUrl =
                                 TvClearLogoResolver.findPreferredGalleryLogo(
                                         cand.title, year, !"movie".equals(cand.kind));
@@ -695,6 +769,12 @@ final class TvSeriesScrapeDialog {
                     }
                     record.backdropUrl = backdropUrl == null ? "" : backdropUrl;
                     record.logoUrl = logoUrl;
+                    if (a.isFinishing()
+                            || a.privateMode
+                            || ticket != a.generation
+                            || request != REQUEST.get()) return;
+                    if (auto && SeriesScrapeStore.load(a, siteKey, videoId, rawTitle) != null)
+                        return;
                     SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, record);
                     if (!record.backdropUrl.isEmpty() || !record.logoUrl.isEmpty()) {
                         SeriesScrapeStore.saveArtworkOverride(
@@ -709,7 +789,10 @@ final class TvSeriesScrapeDialog {
                     final int hydratedCount = epTitles.size();
                     a.ui.post(
                             () -> {
-                                if (a.isFinishing()) return;
+                                if (a.isFinishing()
+                                        || a.privateMode
+                                        || ticket != a.generation
+                                        || request != REQUEST.get()) return;
                                 applyOverrideToVideo(video, record);
                                 String msg = "已绑定「" + cand.title + "」";
                                 if (hydratedCount > 0) {
@@ -866,13 +949,93 @@ final class TvSeriesScrapeDialog {
                 .show();
     }
 
+    static String sourceYear(String title, String year) {
+        String actual = year == null ? "" : year.trim();
+        if (!actual.isEmpty()) return actual.matches("(19|20)[0-9]{2}") ? actual : "";
+        String raw = title == null ? "" : title.trim();
+        return raw.equals(TvSeriesScraper.cleanWorkTitle(raw)) ? "" : extractOptionalYear(raw);
+    }
+
+    private static int episodeCount(Cms.Video video) {
+        int count = 0;
+        for (Cms.Line line : video.lines)
+            if (line != null) count = Math.max(count, line.episodes.size());
+        return count;
+    }
+
+    static String mediaKind(Cms.Video video) {
+        boolean series =
+                TvSeriesScraper.extractSeasonNumber(video.title) > 0
+                        || "tv".equalsIgnoreCase(video.tag)
+                        || "电视剧".equals(video.tag)
+                        || "本地剧集".equals(video.tag)
+                        || (video.remarks != null && video.remarks.matches(".*[0-9]+集.*"));
+        // Multiple URLs might simply be alternative cuts/bitrates of one film.
+        for (Cms.Line line : video.lines) {
+            if (line == null || line.episodes.size() < 2) continue;
+            String first = "";
+            for (Cms.Episode ep : line.episodes) {
+                if (ep == null || ep.name == null) continue;
+                String name = ep.name.trim();
+                if (!name.matches("第[0-9]+集.*")) continue;
+                String number = name.substring(1, name.indexOf("集")).replaceFirst("^0+", "");
+                if (number.isEmpty()) continue;
+                if (!first.isEmpty() && !number.equals(first)) {
+                    series = true;
+                    break;
+                }
+                first = number;
+            }
+        }
+        boolean movie =
+                "movie".equalsIgnoreCase(video.tag)
+                        || "电影".equals(video.tag)
+                        || "本地电影".equals(video.tag)
+                        || "电影".equals(video.genre);
+        return series == movie ? "" : series ? "tv" : "movie";
+    }
+
+    static MediaCandidate uniqueExact(
+            String title, String year, String kind, List<MediaCandidate> candidates) {
+        if (year == null
+                || !year.matches("(19|20)[0-9]{2}")
+                || !("movie".equals(kind) || "tv".equals(kind))
+                || candidates == null) return null;
+        String key = TvSeriesScraper.normalizeCoreKey(title);
+        if (key.isEmpty()) return null;
+        MediaCandidate exact = null;
+        for (MediaCandidate c : candidates) {
+            if (c == null
+                    || !kind.equals(c.kind)
+                    || !year.equals(c.year)
+                    || !key.equals(TvSeriesScraper.normalizeCoreKey(c.title))
+                    || TvSeriesScraper.extractSeasonNumber(title)
+                            != TvSeriesScraper.extractSeasonNumber(c.title)
+                    || c.subjectId == null
+                    || !c.subjectId.matches("[1-9][0-9]*")) continue;
+            // Bangumi's type 2 includes anime films as well as multi-episode series.
+            if ("bangumi".equals(c.source) && c.totalEpisodes <= 1) return null;
+            if (!"douban".equals(c.source) && !"bangumi".equals(c.source)) return null;
+            if (exact != null
+                    && !(exact.subjectId.equals(c.subjectId) && exact.source.equals(c.source)))
+                return null;
+            exact = c;
+        }
+        return exact;
+    }
+
     static List<MediaCandidate> searchDoubanAndBangumi(String query) {
+        return searchDoubanAndBangumi(query, extractOptionalYear(query), true, 0);
+    }
+
+    static List<MediaCandidate> searchDoubanAndBangumi(
+            String query, String targetYear, boolean series, int episodeCount) {
         List<MediaCandidate> merged = new ArrayList<>();
         String clean = TvSeriesScraper.cleanWorkTitle(query);
         if (clean.isEmpty()) return merged;
         merged.addAll(searchDouban(clean));
         merged.addAll(searchBangumi(clean));
-        final String targetYear = extractOptionalYear(query);
+
         if (merged.size() > 1) {
             java.util.Collections.sort(
                     merged,
@@ -881,8 +1044,8 @@ final class TvSeriesScrapeDialog {
                                 TvSeriesScraper.scoreMetadataCandidate(
                                         query,
                                         targetYear,
-                                        true,
-                                        0,
+                                        series,
+                                        episodeCount,
                                         a.title,
                                         a.year,
                                         a.kind,
@@ -893,8 +1056,8 @@ final class TvSeriesScrapeDialog {
                                 TvSeriesScraper.scoreMetadataCandidate(
                                         query,
                                         targetYear,
-                                        true,
-                                        0,
+                                        series,
+                                        episodeCount,
                                         b.title,
                                         b.year,
                                         b.kind,
@@ -934,18 +1097,19 @@ final class TvSeriesScrapeDialog {
             if (body == null || body.isEmpty()) return out;
             JSONObject root = new JSONObject(body);
             JSONObject subjects = root.optJSONObject("subjects");
-            JSONArray items = subjects != null ? subjects.optJSONArray("items") : null;
+            JSONArray items =
+                    subjects != null ? subjects.optJSONArray("items") : root.optJSONArray("items");
             if (items == null) return out;
             for (int i = 0; i < items.length() && out.size() < 6; i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item == null) continue;
                 JSONObject target = item.optJSONObject("target");
-                if (target == null) continue;
+                if (target == null) target = item;
                 String id = target.optString("id", "").trim();
                 String title = target.optString("title", "").trim();
                 if (id.isEmpty() || title.isEmpty()) continue;
-                String type = item.optString("target_type", "movie");
-                String kind = "tv".equalsIgnoreCase(type) ? "tv" : "movie";
+                String kind = item.optString("target_type", target.optString("type", ""));
+                if (!"movie".equals(kind) && !"tv".equals(kind)) continue;
                 String year = target.optString("year", "").trim();
                 double score = 0.0;
                 JSONObject rating = target.optJSONObject("rating");

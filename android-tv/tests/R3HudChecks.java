@@ -31,6 +31,21 @@ public final class R3HudChecks {
 
     public static void main(String[] args) throws Exception {
         check(
+                HudBuffer.secondary(1000, 5000, 3600, false) == 3600
+                        && HudBuffer.secondary(1000, 5000, 9000, false) == 5000
+                        && HudBuffer.secondary(2000, 5000, 1000, false) == 0
+                        && HudBuffer.secondary(1000, 0, 3600, false) == 0
+                        && HudBuffer.secondary(1000, 5000, 3600, true) == 0,
+                "Buffer end is clamped; unknown/live, pending seek and stale ranges clear the layer");
+        check(
+                HudBuffer.percent(60000, 80) == 48000
+                        && HudBuffer.percent(60000, 101) == 0
+                        && HudBuffer.percent(Integer.MAX_VALUE, 100) == Integer.MAX_VALUE
+                        && HudBuffer.cacheEnd(2.125) == 2125
+                        && HudBuffer.cacheEnd(Double.NaN) == 0
+                        && HudBuffer.cacheEnd(Double.POSITIVE_INFINITY) == 0,
+                "MediaPlayer content percentage and mpv absolute cache clock convert to ms safely");
+        check(
                 "http_416".equals(TvSeekPerf.failure(new TvSeekStoryboard.HttpFailure(416))),
                 "Seek diagnostics carry only the numeric rejected HTTP status");
         check(
@@ -317,6 +332,12 @@ public final class R3HudChecks {
                                                 "more", false, 1f, true)),
                 "TvPlayerToolbarOrder.classicPillLabel resolves concise Chinese labels for Style 1");
 
+        check(
+                "第08集 · 归来".equals(TvHudEpisode.label("庆余年", "第08集", "归来", ""))
+                        && "S2E1 · 暗夜".equals(TvHudEpisode.label("三体", "S2E1 暗夜", "暗夜", ""))
+                        && "第2集".equals(TvHudEpisode.label("三体", "第2集", "三体", ""))
+                        && "第2集".equals(TvHudEpisode.label("三体", "第2集", "EP02", "")),
+                "HUD keeps one real episode subtitle without duplicated ordinal or series");
         String hdr1 = PlayerChrome.formatStyle1HeaderTitle("庆余年", "第08集", "极速4K源", "4K专线");
         check(
                 "庆余年 · 第08集".equals(hdr1) && !hdr1.contains("极速4K源") && !hdr1.contains("4K专线"),

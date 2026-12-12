@@ -318,6 +318,8 @@ public class BitmapShader extends Shader {
     "android/graphics/LinearGradient.java": """package android.graphics;
 
 public class LinearGradient extends Shader {
+    public final int[] testColors;
+    public final float testWidth;
     public LinearGradient(
             float x0,
             float y0,
@@ -325,7 +327,10 @@ public class LinearGradient extends Shader {
             float y1,
             int[] colors,
             float[] positions,
-            TileMode tile) {}
+            TileMode tile) {
+        testColors = colors.clone();
+        testWidth = x1 - x0;
+    }
 }
 """,
     "android/graphics/RuntimeShader.java": """package android.graphics;

@@ -625,6 +625,33 @@ public final class MobileArtworkClearLogoChecks {
             server.stop(0);
         }
 
+        MobileDetailScreen.ArtworkBinding binding = new MobileDetailScreen.ArtworkBinding();
+        binding.begin(1, true);
+        check(
+                binding.previewGeneration() == 1
+                        && binding.accept(1, true)
+                        && binding.previewGeneration() < 0
+                        && !binding.accept(1, false),
+                "A portrait preview cannot cancel or overwrite the landscape response");
+        binding.begin(2, false);
+        check(
+                !binding.accept(1, true)
+                        && binding.previewGeneration() == 2
+                        && binding.accept(2, false),
+                "Rotation to compact rejects stale backdrop callbacks");
+        binding.begin(3, true);
+        check(
+                binding.accept(3, false) && binding.previewGeneration() == 3,
+                "Missing backdrop allows portrait fallback and subsequent HD preview");
+        MobileHeroArtworkResolver.HeroArtRequest before =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        42, "tv", "Show", "2026", "poster", "", true, false, 800, 450);
+        MobileHeroArtworkResolver.HeroArtRequest after =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        42, "tv", "Show", "2026", "poster", "wide", true, false, 800, 450);
+        check(
+                !before.cacheKey().equals(after.cacheKey()),
+                "Late explicit backdrop bypasses poster-only cache");
         String[] newFiles = {
             "android-mobile/src/main/java/com/pilipala/marcomovie/MobileClearLogoAudit.java",
             "android-mobile/src/main/java/com/pilipala/marcomovie/MobileClearLogoResolver.java",

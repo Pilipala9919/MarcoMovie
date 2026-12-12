@@ -614,6 +614,7 @@ public final class DanmuEngineChecks {
         for (ActiveSlot s : engine.getSlots()) {
             if (!s.active) continue;
             if ("lane_4".equals(s.id)) {
+                check(s.colorOrdinal == 4, "Palette sequence follows admitted order");
                 lane4Before = s.lane;
                 x4Before = s.x;
             }
@@ -635,6 +636,7 @@ public final class DanmuEngineChecks {
         for (ActiveSlot s : engine.getSlots()) {
             if (!s.active) continue;
             if ("lane_4".equals(s.id)) {
+                check(s.colorOrdinal == 4, "Palette sequence survives lane-count changes");
                 lane4After = s.lane;
                 x4After = s.x;
             }

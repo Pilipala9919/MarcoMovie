@@ -45,13 +45,12 @@ final class EpisodeNameCleaner {
             Pattern.compile("(?i)\\.(?:mkv|mp4|ts|flv|avi|mov|m3u8|webm|iso|rmvb)$");
     private static final Pattern SXX_EXX =
             Pattern.compile(
-                    "(?i)(?:^|[^A-Za-z0-9])S(\\d{1,2})\\s*[.\\-_ ]?\\s*E(\\d{1,4})(?:[^0-9]|$)");
+                    "(?i)(?:^|[^A-Za-z0-9])S(\\d{1,2})\\s*[.\\-_ ]?\\s*E(\\d{1,4})(?![0-9])");
     private static final Pattern CN_SEASON_EP =
             Pattern.compile(
                     "(?:第\\s*([一二三四五六七八九十百零两\\d]{1,4})\\s*[季部]\\s*)?第\\s*([一二三四五六七八九十百零两\\d]{1,4})\\s*([集话期篇回])");
     private static final Pattern EP_TOKEN =
-            Pattern.compile(
-                    "(?i)(?:^|[.\\-_\\s\\[【(（])(?:EP?|Episode)\\s*0*(\\d{1,4})(?:[^0-9]|$)");
+            Pattern.compile("(?i)(?:^|[.\\-_\\s\\[【(（])(?:EP?|Episode)\\s*0*(\\d{1,4})(?![0-9])");
     private static final Pattern PURE_NUMBER = Pattern.compile("^0*(\\d{1,4})$");
     private static final Pattern CODEC_TAIL =
             Pattern.compile(

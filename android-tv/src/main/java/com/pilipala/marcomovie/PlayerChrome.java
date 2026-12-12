@@ -351,9 +351,56 @@ final class PlayerChrome {
                 : "";
     }
 
+    private String hudEpisode = "";
+    private int episodeTitleSerial;
+
+    private void bindEpisodeTitle(Cms.Episode ep, Cms.Line line) {
+        final int serial = ++episodeTitleSerial;
+        String name = ep == null || ep.name == null ? "" : ep.name.trim();
+        if (isLiveStream || chromeVideo == null || ep == null) {
+            hudEpisode = name;
+            return;
+        }
+        String series = chromeVideo.title;
+        String attached = TvEpisodeMetadata.text(ep.details, "title");
+        hudEpisode = TvHudEpisode.label(series, name, attached, "");
+        if (line == null || !attached.isEmpty() || hudEpisode.contains(" · ")) return;
+        int index = line.episodes.indexOf(ep);
+        if (index < 0) return;
+        // Use only the user's existing binding. Parsing a full season must not block playback.
+        Cms.Line snapshot = new Cms.Line();
+        snapshot.name = line.name;
+        snapshot.episodes.addAll(line.episodes);
+        a.details.execute(
+                () -> {
+                    SeriesScrapeStore.OverrideRecord saved =
+                            SeriesScrapeStore.load(
+                                    a, artworkSiteKey, chromeVideo.id, series, chromeVideo.year);
+                    String title = TvHudEpisode.scrapedTitle(series, snapshot, index, saved);
+                    if (title.isEmpty()) return;
+                    String formatted = TvHudEpisode.label(series, name, attached, title);
+                    a.ui.post(
+                            () -> {
+                                if (serial != episodeTitleSerial
+                                        || a.playerChrome != this
+                                        || a.activeEpisode != ep) return;
+                                hudEpisode = formatted;
+                                if (modernEpisodeLabel != null) {
+                                    modernEpisodeLabel.setText(formatted);
+                                    modernEpisodeLabel.setVisibility(View.VISIBLE);
+                                } else if (titleView != null) {
+                                    titleView.setText(
+                                            formatStyle1HeaderTitle(series, formatted, "", ""));
+                                }
+                                if (cardTitleView != null)
+                                    cardTitleView.setText(formatCardTitle(chromeVideo, ep));
+                            });
+                });
+    }
+
     private String formatCardTitle(Cms.Video video, Cms.Episode episode) {
         String base = video != null && video.title != null ? video.title.trim() : "";
-        String ep = episode != null && episode.name != null ? episode.name.trim() : "";
+        String ep = hudEpisode;
         boolean multi =
                 a.activeLine != null
                         && a.activeLine.episodes != null
@@ -373,7 +420,7 @@ final class PlayerChrome {
 
     private String formatEpisodeTagOnly(Cms.Video video, Cms.Episode episode) {
         String base = video != null && video.title != null ? video.title.trim() : "";
-        String ep = episode != null && episode.name != null ? episode.name.trim() : "";
+        String ep = hudEpisode;
         if (ep.isEmpty() || ep.equalsIgnoreCase(base)) return "";
         boolean multi =
                 a.activeLine != null
@@ -720,13 +767,18 @@ final class PlayerChrome {
         }
         String line = a.activeLine == null ? "" : a.activeLine.name;
         String siteName = activeSiteName();
+        // A resolved stream may no longer carry the selected CMS episode's details.
+        bindEpisodeTitle(
+                a.activeEpisode != null
+                                && episode != null
+                                && java.util.Objects.equals(a.activeEpisode.name, episode.name)
+                        ? a.activeEpisode
+                        : episode,
+                a.activeLine);
         String initialHeaderTitle =
                 (a.isTvDevice() && !modernTv)
                         ? formatStyle1HeaderTitle(
-                                video != null ? video.title : "",
-                                episode != null ? episode.name : "",
-                                siteName,
-                                line)
+                                video != null ? video.title : "", hudEpisode, siteName, line)
                         : (video != null ? video.title : "");
         LinearLayout titleRow = a.row();
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2564,6 +2616,7 @@ final class PlayerChrome {
     }
 
     void switchEpisode(Cms.Episode episode, Cms.Line line) {
+        bindEpisodeTitle(episode, line);
         cancelEpisodeHoldSwitch();
         a.seekGestureSerial++;
         hideLightSeekCapsuleNow();
@@ -2596,7 +2649,7 @@ final class PlayerChrome {
             titleView.setText(
                     formatStyle1HeaderTitle(
                             chromeVideo != null ? chromeVideo.title : "",
-                            epName,
+                            hudEpisode,
                             siteName,
                             lineName));
         }
@@ -2974,7 +3027,7 @@ final class PlayerChrome {
             String expectedStyle1 =
                     formatStyle1HeaderTitle(
                             chromeVideo != null ? chromeVideo.title : "",
-                            a.activeEpisode.name,
+                            hudEpisode,
                             siteName,
                             lineName);
             if (!expectedStyle1.contentEquals(titleView.getText())) {

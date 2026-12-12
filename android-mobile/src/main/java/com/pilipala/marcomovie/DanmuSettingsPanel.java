@@ -41,6 +41,8 @@ public final class DanmuSettingsPanel {
     public static final String KEY_SERVER_URLS = "danmu_server_urls";
     public static final String KEY_APP_ID = "danmu_app_id";
     public static final String KEY_APP_SECRET = "danmu_app_secret";
+    static final String KEY_COLOR_MODE = "danmu_color_mode";
+    static final String KEY_COLORS = "danmu_colors";
     public static final String KEY_OPACITY = "danmu_opacity";
     public static final String KEY_DISPLAY_AREA = "danmu_display_area";
     public static final String KEY_FONT_SIZE = "danmu_font_size";
@@ -258,6 +260,7 @@ public final class DanmuSettingsPanel {
         public final String serverUrls;
         public final String appId;
         public final String appSecret;
+        final DanmuColors colors;
         public final float opacity;
         public final float displayArea;
         public final float fontSizeSp;
@@ -286,6 +289,43 @@ public final class DanmuSettingsPanel {
                 int maxRows,
                 List<String> blockRules,
                 boolean tvProfile) {
+            this(
+                    enabled,
+                    serverUrls,
+                    appId,
+                    appSecret,
+                    opacity,
+                    displayArea,
+                    fontSizeSp,
+                    speedMultiplier,
+                    timeOffsetMs,
+                    showScroll,
+                    showTop,
+                    showBottom,
+                    maxRows,
+                    blockRules,
+                    tvProfile,
+                    DanmuColors.DEFAULT);
+        }
+
+        private DanmuConfig(
+                boolean enabled,
+                String serverUrls,
+                String appId,
+                String appSecret,
+                float opacity,
+                float displayArea,
+                float fontSizeSp,
+                float speedMultiplier,
+                long timeOffsetMs,
+                boolean showScroll,
+                boolean showTop,
+                boolean showBottom,
+                int maxRows,
+                List<String> blockRules,
+                boolean tvProfile,
+                DanmuColors colors) {
+            this.colors = colors;
             this.tvProfile = tvProfile;
             this.enabled = enabled;
             this.serverUrls = serverUrls == null ? "" : serverUrls.trim();
@@ -340,6 +380,7 @@ public final class DanmuSettingsPanel {
             String serverUrls;
             String appId;
             String appSecret;
+            DanmuColors colors;
             float opacity;
             float displayArea;
             float fontSizeSp;
@@ -357,6 +398,7 @@ public final class DanmuSettingsPanel {
                 this.serverUrls = src.serverUrls;
                 this.appId = src.appId;
                 this.appSecret = src.appSecret;
+                this.colors = src.colors;
                 this.opacity = src.opacity;
                 this.displayArea = src.displayArea;
                 this.fontSizeSp = src.fontSizeSp;
@@ -386,7 +428,8 @@ public final class DanmuSettingsPanel {
                         showBottom,
                         maxRows,
                         blockRules,
-                        tvProfile);
+                        tvProfile,
+                        colors);
             }
         }
     }
@@ -417,6 +460,7 @@ public final class DanmuSettingsPanel {
         if (current == null) return DanmuConfig.defaults(false);
         DanmuConfig def = DanmuConfig.defaults(current.tvProfile);
         DanmuConfig.Builder b = current.toBuilder();
+        b.colors = def.colors;
         b.opacity = def.opacity;
         b.displayArea = def.displayArea;
         b.fontSizeSp = def.fontSizeSp;
@@ -589,7 +633,10 @@ public final class DanmuSettingsPanel {
                 prefs.getBoolean(KEY_SHOW_BOTTOM, def.showBottom),
                 prefs.getInt(KEY_MAX_ROWS, def.maxRows),
                 rules,
-                isTv);
+                isTv,
+                DanmuColors.restore(
+                        prefs.getInt(KEY_COLOR_MODE, DanmuColors.ORIGINAL),
+                        prefs.getString(KEY_COLORS, DanmuColors.DEFAULT.hex)));
     }
 
     public static void saveConfig(Context context, DanmuConfig config) {
@@ -605,6 +652,8 @@ public final class DanmuSettingsPanel {
                 .putString(KEY_SERVER_URLS, config.serverUrls)
                 .putString(KEY_APP_ID, config.appId)
                 .putString(KEY_APP_SECRET, config.appSecret)
+                .putInt(KEY_COLOR_MODE, config.colors.mode)
+                .putString(KEY_COLORS, config.colors.hex)
                 .putFloat(KEY_OPACITY, config.opacity)
                 .putFloat(KEY_DISPLAY_AREA, config.displayArea)
                 .putFloat(KEY_FONT_SIZE, config.fontSizeSp)
@@ -1084,6 +1133,64 @@ public final class DanmuSettingsPanel {
                     controlsCard, context, "字体大小", fontBadge, fontSeekBar, d, false, true, th);
         }
 
+        final String[] colorModes = {"原色", "单色", "轮转", "渐变"};
+        final TextView[] colorPills = new TextView[colorModes.length];
+        LinearLayout colorTrack = makeSegmentTrack(context, d, th);
+        for (int i = 0; i < colorModes.length; i++) {
+            colorPills[i] =
+                    makePill(context, colorModes[i], d, isTv, reducedMotion, PillStyle.SEGMENT, th);
+            addSegmentPill(colorTrack, colorPills[i], d, isTv);
+        }
+        addControlRow(controlsCard, context, "字体颜色", null, colorTrack, d, isTv, true, th);
+        final LinearLayout colorEditor = new LinearLayout(context);
+        colorEditor.setOrientation(LinearLayout.VERTICAL);
+        colorEditor.setPadding(dp(d, 14), 0, dp(d, 14), dp(d, 6));
+        final DanmuInk previewInk = new DanmuInk(3);
+        final View colorPreview =
+                new View(context) {
+                    final android.graphics.Paint sample =
+                            new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+                    @Override
+                    protected void onDraw(android.graphics.Canvas canvas) {
+                        canvas.drawColor(0xff20232b);
+                        sample.setTextSize(dp(d, 15));
+                        String label = "精彩弹幕";
+                        float width = sample.measureText(label);
+                        for (int i = 0; i < 3; i++) {
+                            float x = getWidth() * (i + 0.5f) / 3 - width / 2;
+                            previewInk.draw(
+                                    canvas,
+                                    sample,
+                                    i,
+                                    i,
+                                    label,
+                                    x,
+                                    getHeight() * 0.65f,
+                                    width,
+                                    0xffffff,
+                                    255);
+                        }
+                    }
+                };
+        colorPreview.setContentDescription("弹幕字体颜色预览");
+        colorEditor.addView(colorPreview, new LinearLayout.LayoutParams(-1, dp(d, 36)));
+        final TextView colorHint = makeCardCaption(context, "", d, th);
+        colorEditor.addView(colorHint);
+        LinearLayout colorRow = new LinearLayout(context);
+        colorRow.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText colorInput =
+                makeInput(context, state[0].colors.hex, "#FFD76A #77EAD3", false, d, th);
+        colorInput.setContentDescription("弹幕色值");
+        colorInput.setFilters(
+                new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(96)});
+        colorRow.addView(colorInput, new LinearLayout.LayoutParams(0, -2, 1f));
+        final TextView colorApply =
+                makePill(context, "应用", d, isTv, reducedMotion, PillStyle.SUBTLE, th);
+        colorRow.addView(colorApply);
+        colorEditor.addView(colorRow);
+        controlsCard.addView(colorEditor);
+
         // 3. 移动速度 (speedMultiplier: mobile 0.50x..2.00x linear slider, TV discrete presets)
         if (isTv) {
             LinearLayout speedTrack = makeSegmentTrack(context, d, th);
@@ -1396,6 +1503,27 @@ public final class DanmuSettingsPanel {
                             masterIosSwitch.setChecked(cfg.enabled, !reducedMotion);
                         }
                         controlsCard.setAlpha(cfg.enabled ? 1.0f : 0.72f);
+                        for (int i = 0; i < colorPills.length; i++) {
+                            colorPills[i].setSelected(i == cfg.colors.mode);
+                            stylePill(
+                                    colorPills[i],
+                                    colorPills[i].hasFocus(),
+                                    d,
+                                    isTv,
+                                    reducedMotion,
+                                    th);
+                        }
+                        colorEditor.setVisibility(
+                                cfg.colors.mode == DanmuColors.ORIGINAL ? View.GONE : View.VISIBLE);
+                        colorHint.setText(
+                                cfg.colors.mode == DanmuColors.SOLID
+                                        ? "输入 #RRGGBB，单色取第一色"
+                                        : (cfg.colors.mode == DanmuColors.ROTATE
+                                                        ? "逐条轮转"
+                                                        : "单条文字从左到右渐变")
+                                                + " · 2 至 6 个 #RRGGBB，空格分隔");
+                        previewInk.configure(cfg.colors);
+                        colorPreview.invalidate();
 
                         // Badges & live slider sync
                         rowsBadge.setText(cfg.maxRows + "行");
@@ -1522,6 +1650,40 @@ public final class DanmuSettingsPanel {
                         rulesSummary.setText(formatRulesSummary(cfg.blockRules));
                     }
                 };
+        for (int i = 0; i < colorPills.length; i++) {
+            final int mode = i;
+            colorPills[i].setOnClickListener(
+                    v -> {
+                        DanmuConfig.Builder b = state[0].toBuilder();
+                        b.colors = b.colors.withMode(mode);
+                        state[0] = b.build();
+                        colorInput.setText(b.colors.hex);
+                        colorInput.setError(null);
+                        persistAndNotify(context, state[0], listener);
+                        refreshAll.run();
+                    });
+        }
+        colorApply.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    DanmuColors next =
+                            DanmuColors.parse(b.colors.mode, colorInput.getText().toString());
+                    if (next == null) {
+                        colorInput.setError(
+                                b.colors.mode == DanmuColors.SOLID
+                                        ? "请输入六位色值，如 #FFD76A"
+                                        : "请输入 2 至 6 个色值，如 #FFD76A #77EAD3");
+                        colorInput.requestFocus();
+                        return;
+                    }
+                    b.colors = next;
+                    state[0] = b.build();
+                    colorInput.setText(next.hex);
+                    colorInput.setError(null);
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+
         refreshAll.run();
 
         // Tab switchers
@@ -1552,6 +1714,7 @@ public final class DanmuSettingsPanel {
                     @Override
                     public void onClick(View v) {
                         state[0] = resetDisplayDefaults(state[0]);
+                        colorInput.setText(state[0].colors.hex);
                         persistAndNotify(context, state[0], listener);
                         refreshAll.run();
                     }

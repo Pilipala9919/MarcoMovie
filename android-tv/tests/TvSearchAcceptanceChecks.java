@@ -422,6 +422,23 @@ public final class TvSearchAcceptanceChecks {
         if (!check.prioritizeSearch(config, false, 0, declared, "", 360_000L).equals(declared)
                 || !check.prioritizeSearch(config, true, 0, declared, "", 103L).equals(declared))
             throw new AssertionError("dispatch samples expire and stay inside their privacy scope");
+        check.recordSearchTiming(slow, SearchCoordinator.Outcome.RESULT, 500L, 201L);
+        check.recordSearchTiming(unknown, SearchCoordinator.Outcome.EMPTY, 10L, 201L);
+        check.recordSearchTiming(fast, SearchCoordinator.Outcome.RESULT, 120L, 201L);
+        check(
+                check.prioritizeSearch(config, true, 0, declared, "", 202L)
+                        .equals(Arrays.asList(fast, unknown, slow)),
+                "recent hits beat nearby empty replies, but not arbitrarily slower ones");
+        check(
+                check.prioritizeSearch(config, true, 0, declared, "unknown", 202L)
+                        .equals(Arrays.asList(unknown, fast, slow)),
+                "selected source still leads even after an empty result");
+        check.recordSearchTiming(slow, SearchCoordinator.Outcome.RESULT, 130L, 203L);
+        check(check.prioritizeSearch(config, true, 0, declared, "", 204L)
+                        .equals(Arrays.asList(fast, slow, unknown)),
+                "sub-180ms hits stay sorted by actual latency");
+        check(check.prioritizeSearch(config, true, 1, declared, "", 205L).equals(declared),
+                "engine replacement resets all hit credits");
         System.out.println("PASS recent search dispatch ordering, expiry and privacy isolation");
     }
 

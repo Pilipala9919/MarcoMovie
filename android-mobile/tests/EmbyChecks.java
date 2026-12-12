@@ -34,6 +34,27 @@ public final class EmbyChecks {
                 client.detail("s1").getJSONArray("list").getJSONObject(0).getString("vod_play_url");
         if (!episode.equals(repeated))
             throw new AssertionError("stable episode identity for resume");
+        java.util.List<MobileEmbyLibrary.VideoVersion> versions = client.videoVersions("e1");
+        if (versions.size() != 4
+                || !versions.get(0).label.contains("3840×2160 HEVC")
+                || versions.get(0).label.contains("AAC")
+                || versions.get(0).label.contains("720"))
+            throw new AssertionError("media versions must not count video/audio tracks");
+        JSONObject next = client.resolveVersion("e1", versions.get(1));
+        if (!"session-transcode"
+                .equals(next.getJSONObject("embySession").getString("PlaySessionId")))
+            throw new AssertionError("fresh session for alternate version");
+        if (!"e1"
+                .equals(
+                        client.resolveVersion("e1", versions.get(2))
+                                .getJSONObject("embySession")
+                                .getString("MediaSourceId")))
+            throw new AssertionError("explicit version id matching item id");
+        try {
+            client.resolveVersion("e1", versions.get(3));
+            throw new AssertionError("accepted wrong media version");
+        } catch (java.io.IOException expected) {
+        }
         JSONObject direct = client.resolve(stream, false);
         if (!direct.getString("url").contains("PlaySessionId=session-m1"))
             throw new AssertionError("server playback session");

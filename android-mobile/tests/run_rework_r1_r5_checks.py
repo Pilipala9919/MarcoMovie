@@ -261,6 +261,10 @@ import java.util.Deque;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends android.app.Activity {
+    int pipRevocations;
+    void syncAutoPip() {
+        if (!prepared && !playing) pipRevocations++;
+    }
     static final class Screen {
         final Runnable render;
         boolean home;
@@ -501,6 +505,7 @@ public final class R2AndR4Round2Check {
 
             // User exits fullscreen back to cached Library via real PlaybackController.leavePlayback!
             PlaybackController.leavePlayback(hostA);
+            check(hostA.pipRevocations > 0, "R4 return re-evaluates PiP after disarming playback");
             check(
                     hostA.current == libraryScreen
                             && hostA.renderReturnCalls.get() == 1
@@ -751,6 +756,10 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends android.app.Activity {
+    int pipRevocations;
+    void syncAutoPip() {
+        if (!prepared && !playing) pipRevocations++;
+    }
     static final class Screen {
         final Runnable render;
         boolean player;

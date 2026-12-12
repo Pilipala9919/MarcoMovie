@@ -957,8 +957,14 @@ final class MobileCuratedSection {
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     if (v.poster != null && !v.poster.isEmpty()) {
                         ImageLoader.posterCompact(a, v.poster, iv, a.dp(72), a.dp(96));
+                        tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                    } else {
+                        TextView label = a.text(v.title, 10f, Color.WHITE);
+                        label.setGravity(Gravity.CENTER);
+                        label.setMaxLines(3);
+                        label.setEllipsize(TextUtils.TruncateAt.END);
+                        tile.addView(label, new FrameLayout.LayoutParams(-1, -1));
                     }
-                    tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
                 }
                 LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(62));
                 tLp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
@@ -1094,8 +1100,14 @@ final class MobileCuratedSection {
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
                     if (v.poster != null && !v.poster.isEmpty()) {
                         ImageLoader.posterCompact(a, v.poster, iv, a.dp(72), a.dp(96));
+                        tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                    } else {
+                        TextView label = a.text(v.title, 10f, Color.WHITE);
+                        label.setGravity(Gravity.CENTER);
+                        label.setMaxLines(3);
+                        label.setEllipsize(TextUtils.TruncateAt.END);
+                        tile.addView(label, new FrameLayout.LayoutParams(-1, -1));
                     }
-                    tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
                 }
                 LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, -1, 1f);
                 if (c > 0) tLp.leftMargin = a.dp(5);

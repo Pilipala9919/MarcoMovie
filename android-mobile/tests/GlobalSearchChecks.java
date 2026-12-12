@@ -31,7 +31,60 @@ public final class GlobalSearchChecks {
         return video;
     }
 
+    private static void testMixedLanes(int budget) throws Exception {
+        List<Cms.Site> sites = new ArrayList<>();
+        sites.add(site("plugin"));
+        for (int i = 0; i < budget + 4; i++) {
+            Cms.Site http = site("http-" + i);
+            http.type = 1;
+            http.api = "https://fixture.invalid/api";
+            sites.add(http);
+        }
+        CountDownLatch pluginStarted = new CountDownLatch(1);
+        CountDownLatch httpStarted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch completed = new CountDownLatch(sites.size());
+        Set<String> finished = ConcurrentHashMap.newKeySet();
+        AtomicInteger active = new AtomicInteger(), peak = new AtomicInteger();
+        try (SearchCoordinator coordinator =
+                new SearchCoordinator(
+                        (s, q) -> {
+                            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                            try {
+                                if (s.key.equals("plugin")) pluginStarted.countDown();
+                                else httpStarted.countDown();
+                                release.await();
+                                return Collections.singletonList(video("hit"));
+                            } finally {
+                                active.decrementAndGet();
+                            }
+                        },
+                        (s, v, outcome) -> {
+                            if (outcome == SearchCoordinator.Outcome.RESULT && finished.add(s.key))
+                                completed.countDown();
+                        },
+                        5000,
+                        15000,
+                        24,
+                        budget)) {
+            try {
+                coordinator.start(sites, "fixture");
+                check(
+                        httpStarted.await(2, TimeUnit.SECONDS)
+                                && pluginStarted.await(2, TimeUnit.SECONDS),
+                        "both lanes run before any HTTP slot frees, budget " + budget);
+            } finally {
+                release.countDown();
+            }
+            check(
+                    completed.await(3, TimeUnit.SECONDS) && peak.get() <= budget,
+                    "every source finishes within the combined budget " + budget);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        testMixedLanes(10);
+        testMixedLanes(22);
         Cms.Video redirect = video("msearch:36809913");
         redirect.title = "折月亮";
         check(

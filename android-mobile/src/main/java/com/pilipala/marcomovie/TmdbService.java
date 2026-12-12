@@ -15,6 +15,7 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -24,6 +25,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
@@ -282,6 +285,11 @@ final class TmdbService {
         }
     }
 
+    static JSONObject studioJson(MainActivity a, String path) throws Exception {
+        if (!isAllowedForArtwork(a)) return null;
+        return getJson(a, path, 86400_000L);
+    }
+
     static JSONObject searchMultiSync(MainActivity a, String query) {
         if (!isAllowedForArtwork(a) || query == null || query.trim().isEmpty()) return null;
         try {
@@ -503,11 +511,183 @@ final class TmdbService {
                 });
     }
 
+    private static final Pattern EXPLICIT_SEASON =
+            Pattern.compile(
+                    "(?i)^.+(?:第\\s*[一二三四五六七八九十百零两0-9]{1,4}\\s*季|\\b(?:Season\\s*|S)0*[1-9][0-9]?)\\s*[)）\\]】]?$");
+    private static final Pattern NUMBERED_EPISODE =
+            Pattern.compile("^第\\s*([一二三四五六七八九十百零两0-9]{1,5})\\s*集(?:$|\\W).*");
+    private static final Pattern TITLE_YEAR =
+            Pattern.compile("^(.+?)\\s*[(（]((?:19|20)[0-9]{2})[)）]$");
+    private static final int STRICT_SEARCH_MAX_PAGES = 3;
+
+    static final class StrictDetailQuery {
+        final String title, type, year;
+        final int season;
+
+        StrictDetailQuery(String title, String type, String year, int season) {
+            this.title = title;
+            this.type = type;
+            this.year = year;
+            this.season = season;
+        }
+    }
+
+    static StrictDetailQuery strictDetailQuery(Cms.Video video) {
+        if (video == null || video.title == null || video.title.trim().isEmpty()) return null;
+        String raw = video.title.trim();
+        String year = video.year == null ? "" : video.year.trim();
+        if (!year.matches("(?:19|20)[0-9]{2}")) year = "";
+        Matcher yearSuffix = TITLE_YEAR.matcher(raw);
+        if (yearSuffix.matches()) {
+            if (!year.isEmpty() && !year.equals(yearSuffix.group(2))) return null;
+            raw = yearSuffix.group(1).trim();
+            year = yearSuffix.group(2);
+        }
+        String tag = video.tag == null ? "" : video.tag.trim().toLowerCase(Locale.ROOT);
+        boolean movie = "movie".equals(tag) || "电影".equals(tag);
+        boolean tv =
+                "tv".equals(tag) || "剧集".equals(tag) || "电视剧".equals(tag) || "电视节目".equals(tag);
+        boolean explicitSeason = EXPLICIT_SEASON.matcher(raw).matches();
+        Set<Integer> episodeNumbers = new LinkedHashSet<>();
+        for (Cms.Line line : video.lines) {
+            if (line == null) continue;
+            for (Cms.Episode ep : line.episodes) {
+                if (ep != null && ep.name != null) {
+                    Matcher label = NUMBERED_EPISODE.matcher(ep.name.trim());
+                    if (label.matches())
+                        episodeNumbers.add(SeasonParser.parseChineseNumber(label.group(1)));
+                }
+            }
+        }
+        tv |= explicitSeason || episodeNumbers.size() >= 2;
+        if (movie == tv) return null; // Unknown or contradictory kind; use manual search.
+        SeasonParser.SeasonMeta season = explicitSeason ? SeasonParser.parseSeasonMeta(raw) : null;
+        if (season != null && !season.explicit) return null;
+        String title = season == null ? raw : season.baseTitle;
+        return new StrictDetailQuery(
+                title,
+                tv ? "tv" : "movie",
+                year,
+                season == null ? 1 : Math.max(1, season.seasonNumber));
+    }
+
+    private static String strictTitleKey(String raw) {
+        if (raw == null) return "";
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC)
+                .replaceAll("\\s+", " ")
+                .trim()
+                .toLowerCase(Locale.ROOT);
+    }
+
+    // Called only over a complete bounded result set. Different IDs are different works,
+    // regardless of popularity or result position.
+    static JSONObject pickStrictDetailHit(StrictDetailQuery query, JSONArray results) {
+        if (query == null || results == null) return null;
+        String wantTitle = strictTitleKey(query.title);
+        if (wantTitle.isEmpty()) return null;
+        boolean tv = "tv".equals(query.type);
+        JSONObject hit = null;
+        Set<Integer> incomplete = new LinkedHashSet<>();
+        for (int i = 0; i < results.length(); i++) {
+            JSONObject item = results.optJSONObject(i);
+            if (item == null || !query.type.equals(item.optString("media_type"))) continue;
+            int id = item.optInt("id");
+            if (id <= 0) continue;
+            if (!wantTitle.equals(strictTitleKey(item.optString(tv ? "name" : "title")))
+                    && !wantTitle.equals(
+                            strictTitleKey(
+                                    item.optString(tv ? "original_name" : "original_title"))))
+                continue;
+            if (!query.year.isEmpty()) {
+                String date = item.optString(tv ? "first_air_date" : "release_date");
+                String year =
+                        date.matches("(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}")
+                                ? date.substring(0, 4)
+                                : "";
+                if (year.isEmpty()) {
+                    incomplete.add(id);
+                    continue;
+                }
+                if (!query.year.equals(year)) continue;
+            }
+            if (hit != null && hit.optInt("id") != id) return null;
+            hit = item;
+        }
+        if (hit != null
+                && (incomplete.isEmpty()
+                        || (incomplete.size() == 1 && incomplete.contains(hit.optInt("id")))))
+            return hit;
+        return null;
+    }
+
+    interface StrictSearchPage {
+        JSONObject load(int page) throws Exception;
+    }
+
+    static JSONArray fetchStrictSearch(StrictSearchPage load) throws Exception {
+        JSONArray all = new JSONArray();
+        int pages = 1;
+        for (int page = 1; page <= pages; page++) {
+            JSONObject response = load.load(page);
+            if (response == null) return null;
+            if (page == 1) pages = response.optInt("total_pages", -1);
+            if (pages < 1
+                    || pages > STRICT_SEARCH_MAX_PAGES
+                    || response.optInt("total_pages", -1) != pages
+                    || response.optInt("page", -1) != page) return null;
+            JSONArray batch = response.optJSONArray("results");
+            if (batch == null) return null;
+            for (int n = 0; n < batch.length(); n++) all.put(batch.opt(n));
+        }
+        return all;
+    }
+
+    /** Explicit detail match. A missing or ambiguous match yields null, without touching the source. */
+    static void enrichDetailAsync(
+            MainActivity a, Cms.Video video, Callback<EnrichedMeta> callback) {
+        if (a == null || callback == null) return;
+        StrictDetailQuery query = strictDetailQuery(video);
+        int ticket = a.generation;
+        TvSearchContext scope = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+        if (!isAllowedForArtwork(a) || query == null) {
+            postStrictDetail(a, ticket, scope, callback, null);
+            return;
+        }
+        enrichDetailAsync(a, video.title, query.season, callback, query, scope);
+    }
+
+    private static void postStrictDetail(
+            MainActivity a,
+            int ticket,
+            TvSearchContext scope,
+            Callback<EnrichedMeta> callback,
+            EnrichedMeta meta) {
+        a.ui.post(
+                () -> {
+                    if (!a.isFinishing()
+                            && !a.isDestroyed()
+                            && ticket == a.generation
+                            && scope.matches(a.config, a.privateMode, a.engineEpoch)) {
+                        callback.onResult(meta);
+                    }
+                });
+    }
+
     static void enrichDetailAsync(
             final MainActivity a,
             final String rawTitle,
             final int seasonNumber,
             final Callback<EnrichedMeta> callback) {
+        enrichDetailAsync(a, rawTitle, seasonNumber, callback, null, null);
+    }
+
+    private static void enrichDetailAsync(
+            final MainActivity a,
+            final String rawTitle,
+            final int seasonNumber,
+            final Callback<EnrichedMeta> callback,
+            final StrictDetailQuery strict,
+            final TvSearchContext scope) {
         if (a == null
                 || a.privateMode
                 || !isConfigured(a)
@@ -517,7 +697,10 @@ final class TmdbService {
         }
         final int ticket = a.generation;
         final SeasonParser.SeasonMeta sMeta = SeasonParser.parseSeasonMeta(rawTitle);
-        final String query = EpisodeNameCleaner.cleanSearchTitle(sMeta.baseTitle);
+        final String query =
+                strict != null
+                        ? strict.title
+                        : EpisodeNameCleaner.cleanSearchTitle(sMeta.baseTitle);
         if (query.isEmpty()) return;
         final int targetSeason = Math.max(1, seasonNumber > 0 ? seasonNumber : sMeta.seasonNumber);
         final String lang = a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN");
@@ -532,37 +715,61 @@ final class TmdbService {
                                         + lang
                                         + "&query="
                                         + URLEncoder.encode(query, "UTF-8");
-                        JSONObject searchJson = getJson(a, searchPath, 86400_000L);
-                        JSONArray results =
-                                searchJson == null ? null : searchJson.optJSONArray("results");
-                        if (results == null || results.length() == 0) return;
-
                         JSONObject hit = null;
-                        int bestScore = Integer.MIN_VALUE;
-                        for (int i = 0; i < results.length(); i++) {
-                            JSONObject item = results.optJSONObject(i);
-                            if (item == null) continue;
-                            String mediaType = item.optString("media_type", "");
-                            if (!"movie".equals(mediaType) && !"tv".equals(mediaType)) continue;
-                            boolean itemIsTv = "tv".equals(mediaType);
-                            String candTitle = item.optString(itemIsTv ? "name" : "title", "");
-                            String candOrig =
-                                    item.optString(
-                                            itemIsTv ? "original_name" : "original_title", "");
-                            String candDate =
-                                    item.optString(
-                                            itemIsTv ? "first_air_date" : "release_date", "");
-                            String candYear = MobileClearLogoAudit.extractFourDigitYear(candDate);
-                            int score =
-                                    MobileClearLogoAudit.scoreTmdbWorkMatch(
-                                            query, wantYear, wantType, candTitle, candOrig,
-                                            candYear, mediaType);
-                            if (score >= 45 && score > bestScore) {
-                                bestScore = score;
-                                hit = item;
+                        if (strict != null) {
+                            hit =
+                                    pickStrictDetailHit(
+                                            strict,
+                                            fetchStrictSearch(
+                                                    page -> {
+                                                        if (a.isFinishing()
+                                                                || ticket != a.generation
+                                                                || !scope.matches(
+                                                                        a.config,
+                                                                        a.privateMode,
+                                                                        a.engineEpoch)) return null;
+                                                        return getJson(
+                                                                a,
+                                                                searchPath + "&page=" + page,
+                                                                86400_000L);
+                                                    }));
+                            if (hit == null) {
+                                postStrictDetail(a, ticket, scope, callback, null);
+                                return;
                             }
+                            if (!scope.matches(a.config, a.privateMode, a.engineEpoch)) return;
+                        } else {
+                            JSONObject searchJson = getJson(a, searchPath, 86400_000L);
+                            JSONArray results =
+                                    searchJson == null ? null : searchJson.optJSONArray("results");
+                            if (results == null || results.length() == 0) return;
+                            int bestScore = Integer.MIN_VALUE;
+                            for (int i = 0; i < results.length(); i++) {
+                                JSONObject item = results.optJSONObject(i);
+                                if (item == null) continue;
+                                String mediaType = item.optString("media_type", "");
+                                if (!"movie".equals(mediaType) && !"tv".equals(mediaType)) continue;
+                                boolean itemIsTv = "tv".equals(mediaType);
+                                String candTitle = item.optString(itemIsTv ? "name" : "title", "");
+                                String candOrig =
+                                        item.optString(
+                                                itemIsTv ? "original_name" : "original_title", "");
+                                String candDate =
+                                        item.optString(
+                                                itemIsTv ? "first_air_date" : "release_date", "");
+                                String candYear =
+                                        MobileClearLogoAudit.extractFourDigitYear(candDate);
+                                int score =
+                                        MobileClearLogoAudit.scoreTmdbWorkMatch(
+                                                query, wantYear, wantType, candTitle, candOrig,
+                                                candYear, mediaType);
+                                if (score >= 45 && score > bestScore) {
+                                    bestScore = score;
+                                    hit = item;
+                                }
+                            }
+                            if (hit == null) return;
                         }
-                        if (hit == null) return;
 
                         boolean isTv = "tv".equals(hit.optString("media_type", "tv"));
                         int id = hit.optInt("id", 0);
@@ -577,7 +784,13 @@ final class TmdbService {
                                                 + lang
                                                 + "&append_to_response=credits",
                                         86400_000L);
+                        if (strict != null && detail != null && detail.optInt("id") != id) {
+                            postStrictDetail(a, ticket, scope, callback, null);
+                            return;
+                        }
                         if (detail == null) detail = hit;
+                        if (strict != null
+                                && !scope.matches(a.config, a.privateMode, a.engineEpoch)) return;
 
                         String title =
                                 detail.optString(
@@ -682,6 +895,10 @@ final class TmdbService {
                             }
                         }
 
+                        if (strict != null) {
+                            postStrictDetail(a, ticket, scope, callback, meta);
+                            return;
+                        }
                         a.ui.post(
                                 () -> {
                                     if (!a.isFinishing() && ticket == a.generation) {
@@ -689,7 +906,11 @@ final class TmdbService {
                                     }
                                 });
                     } catch (Exception e) {
-                        AppLog.w("TmdbService", "enrichDetailAsync failed", e);
+                        if (strict != null) {
+                            postStrictDetail(a, ticket, scope, callback, null);
+                        } else {
+                            AppLog.w("TmdbService", "enrichDetailAsync failed", e);
+                        }
                     }
                 });
     }

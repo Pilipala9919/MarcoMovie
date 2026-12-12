@@ -1836,7 +1836,73 @@ public final class Wave2AndroidWireChecks {
         }
     }
 
+    private static void testDanmuColorRendering() {
+        DanmuColors original = DanmuColors.DEFAULT;
+        checkEq(0xff112233, original.color(0x112233, 2), "original comment RGB is the default");
+        DanmuColors solid = DanmuColors.parse(DanmuColors.SOLID, "#123456");
+        checkEq(0xff123456, solid.color(0, 32), "solid overrides the comment");
+        check(
+                DanmuColors.restore(42, "bad") == original
+                        && DanmuColors.parse(DanmuColors.GRADIENT, "#123456") == null
+                        && DanmuColors.parse(DanmuColors.SOLID, "#01234g") == null,
+                "bad palettes are rejected without saving");
+        DanmuColors repeat = DanmuColors.parse(DanmuColors.ROTATE, "#112233，ABCDEF 998800");
+        checkEq(0xffabcdef, repeat.color(0, 1), "rotation follows admitted order");
+        checkEq(repeat.color(0, 1), repeat.color(0, 4), "palette wraps");
+        DanmuColors gradient = DanmuColors.restore(DanmuColors.GRADIENT, repeat.hex);
+        DanmuSettingsPanel.DanmuConfig.Builder b =
+                DanmuSettingsPanel.DanmuConfig.defaults(true).toBuilder();
+        b.colors = gradient;
+        check(
+                b.build().toBuilder().build().colors == gradient
+                        && DanmuSettingsPanel.resetDisplayDefaults(b.build()).colors == original,
+                "other edits preserve colors; reset restores original");
+
+        class Record extends android.graphics.Canvas {
+            android.graphics.Shader applied;
+            float offset;
+
+            @Override
+            public void translate(float x, float y) {
+                offset = x;
+            }
+
+            @Override
+            public void drawText(String text, float x, float y, android.graphics.Paint paint) {
+                applied = paint.getShader();
+            }
+        }
+        Record canvas = new Record();
+        android.graphics.Paint paint = new android.graphics.Paint();
+        DanmuInk ink = new DanmuInk(1);
+        ink.configure(gradient);
+        ink.draw(canvas, paint, 0, 1, "弹幕", 150, 100, 44, 0, 105);
+        android.graphics.LinearGradient shader = (android.graphics.LinearGradient) canvas.applied;
+        check(
+                shader.testWidth == 44
+                        && shader.testColors[0] == 0xff112233
+                        && shader.testColors[2] == 0xff998800
+                        && canvas.offset == 150
+                        && paint.getAlpha() == 105
+                        && paint.getShader() == null,
+                "gradient covers the individual text and respects opacity");
+        for (int i = 0; i < 60; i++) {
+            ink.draw(canvas, paint, 0, 1, "弹幕", 149 - i, 100, 44, 0, 105);
+            check(
+                    canvas.applied == shader && canvas.offset == 149 - i,
+                    "scroll reuses the same gradient in local text coordinates");
+        }
+        ink.draw(canvas, paint, 0, 2, "更长的弹幕", 130, 100, 110, 0, 105);
+        check(canvas.applied != shader, "slot width change rebuilds shader");
+        ink.configure(original);
+        ink.draw(canvas, paint, 0, 3, "原色", 30, 100, 44, 0x42ccee, 140);
+        check(
+                canvas.applied == null && paint.getColor() == 0xff42ccee,
+                "switching back to original clears the gradient");
+    }
+
     public static void main(String[] args) throws Exception {
+        testDanmuColorRendering();
         Path root = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         testPlaybackControlsZOrder();
         testApi23GlassFreezeLifecycle();

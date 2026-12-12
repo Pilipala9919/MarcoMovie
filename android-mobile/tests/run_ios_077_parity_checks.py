@@ -13,6 +13,22 @@ ROOT = Path(__file__).resolve().parents[2]
 JDK = resolve_jdk_bin()
 
 EXTRA_STUBS = {
+    "android/content/Intent.java": """package android.content;
+public class Intent {
+    public static final String ACTION_VIEW = "android.intent.action.VIEW";
+    private final String action;
+    private final android.net.Uri data;
+    private String pkg;
+    public Intent(String action, android.net.Uri data) { this.action = action; this.data = data; }
+    public Intent setPackage(String value) { pkg = value; return this; }
+    public String getPackage() { return pkg; }
+    public String getAction() { return action; }
+    public String getDataString() { return data.toString(); }
+}
+""",
+    "android/content/ActivityNotFoundException.java": """package android.content;
+public class ActivityNotFoundException extends RuntimeException {}
+""",
     "android/os/Build.java": """package android.os;
 public class Build {
     public static class VERSION {

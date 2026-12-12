@@ -1258,9 +1258,9 @@ final class MobileSettingsScreen {
                         "ms-pip-bg",
                         MobileIcons.IC_PIP,
                         TINT_GREEN,
-                        "返回桌面悬浮小窗",
+                        "播放时返回桌面自动画中画",
                         Prefs.AUTO_PIP,
-                        true,
+                        false,
                         null));
         addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
@@ -1288,7 +1288,7 @@ final class MobileSettingsScreen {
                         || sOutro != 0
                         || a.mobilePrefs().getBoolean(Prefs.BACKGROUND_PLAY, false)
                         || a.mobilePrefs().getBoolean(Prefs.SWIPE_SWAP_LR, false)
-                        || !a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, true)
+                        || a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, false)
                         || a.mobilePrefs().getInt(Prefs.VERTICAL_SWIPE_EPISODE, 1) != 1
                         || !reconciledSlimOn
                         || !a.mobilePrefs().getBoolean(Prefs.FOLDABLE_TABLETOP_SPLIT_HUD, true);
@@ -1796,7 +1796,7 @@ final class MobileSettingsScreen {
                                     TINT_AMBER,
                                     "按片源记忆亮度",
                                     Prefs.REMEMBER_SOURCE_BRIGHTNESS,
-                                    true,
+                                    false,
                                     () -> reloadPreservingScroll(shell, sv)));
                     extraRows.add(
                             mobileIntRow(

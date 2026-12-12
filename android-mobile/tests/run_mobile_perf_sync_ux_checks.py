@@ -20,9 +20,15 @@ def main():
         runtime_cp = compile_real_android_sources(
             classes_dir=classes_dir,
             work_dir=work_dir,
-            test_sources=[ROOT / 'android-mobile/tests/MobilePerfSyncUxChecks.java'],
+            test_sources=[ROOT / 'android-mobile/tests/MobilePerfSyncUxChecks.java',
+                          ROOT / 'android-mobile/tests/OfflineSeriesChecks.java'],
         )
         run_cp = os.pathsep.join(str(p) for p in runtime_cp)
+        subprocess.run(
+            [str(JDK / ('java' + SUFFIX)), '-Dfile.encoding=UTF-8', '-cp', run_cp,
+             'com.pilipala.marcomovie.OfflineSeriesChecks'],
+            cwd=ROOT, check=True,
+        )
         subprocess.run(
             [
                 str(JDK / ('java' + SUFFIX)),

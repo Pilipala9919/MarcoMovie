@@ -5,6 +5,7 @@ import android.os.Environment;
 import android.os.SystemClock;
 import com.pilipala.source.MediaRequestHeaders;
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -41,6 +42,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -86,6 +89,7 @@ final class DownloadManager {
         String poster = "";
         String site = "";
         String videoId = "";
+        String sourceScope = "";
         String source = "";
         boolean resolve;
         volatile String url = "";
@@ -152,6 +156,7 @@ final class DownloadManager {
             o.put("poster", poster);
             o.put("site", site);
             o.put("videoId", videoId);
+            o.put("sourceScope", sourceScope);
             o.put("source", source);
             o.put("resolve", resolve);
             o.put("url", url);
@@ -181,6 +186,7 @@ final class DownloadManager {
             t.poster = o.optString("poster");
             t.site = o.optString("site");
             t.videoId = o.optString("videoId");
+            t.sourceScope = o.optString("sourceScope");
             t.source = o.optString("source");
             t.resolve = o.optBoolean("resolve");
             t.url = o.optString("url");
@@ -388,6 +394,10 @@ final class DownloadManager {
     static String mediaIdentity(String rawSource) {
         String canonical = canonicalizeMediaSource(rawSource);
         if (canonical.isEmpty()) return "";
+        return fingerprint(canonical);
+    }
+
+    private static String fingerprint(String canonical) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(canonical.getBytes("UTF-8"));
@@ -552,12 +562,19 @@ final class DownloadManager {
             String lineId = line.lineId();
             String lineKey = lineId.isEmpty() ? line.rawName() : lineId;
             String rawLineName = line.rawName();
+            String sourceScope =
+                    fingerprint(
+                            new JSONArray()
+                                    .put(text(site.sourceOrigin))
+                                    .put(text(site.api))
+                                    .put(lineKey)
+                                    .toString());
             for (Cms.Episode ep : episodes) {
                 if (ep == null) continue;
                 String mediaId = mediaIdentity(ep.url);
                 String taskKey = key(site.key, video.id, lineKey, ep.name, ep.url);
                 String legacyKey = key(site.key, video.id, rawLineName, ep.name);
-                if (findMatchingTask(taskKey, legacyKey, mediaId) != null) continue;
+                if (findMatchingTask(taskKey, legacyKey, mediaId, sourceScope) != null) continue;
                 Task t = new Task();
                 t.id = newId();
                 t.key = taskKey;
@@ -567,6 +584,7 @@ final class DownloadManager {
                 t.poster = text(video.poster);
                 t.site = text(site.key);
                 t.videoId = text(video.id);
+                t.sourceScope = sourceScope;
                 t.source = text(ep.url);
                 t.resolve = !site.supported();
                 if (!t.resolve) {
@@ -671,9 +689,10 @@ final class DownloadManager {
         return !id.isEmpty() ? id : mediaIdentity(t.url);
     }
 
-    private Task findMatchingTask(String taskKey, String legacyKey, String mediaId) {
+    private Task findMatchingTask(String taskKey, String legacyKey, String mediaId, String scope) {
         for (Task t : tasks) {
             if (t == null) continue;
+            if (!t.sourceScope.isEmpty() && !t.sourceScope.equals(scope)) continue;
             if (taskKey.equals(t.key)) return t;
             // Backward compatibility with already-saved tasks persisted under the legacy 4-part
             // key format (site|video|line|episode) before media-identity disambiguation.
@@ -862,33 +881,101 @@ final class DownloadManager {
     // Direct files (mp4 / mkv / flv ...) with Range resume
     // ---------------------------------------------------------------------
 
+    private static final Pattern CONTENT_RANGE =
+            Pattern.compile("(?i)bytes +([0-9]+)-([0-9]+)/([0-9]+)");
+
+    /** Require an exact slice of a known representation, not merely an HTTP 206. */
+    private static boolean validSlice(
+            HttpURLConnection c, long start, long length, long expectedTotal) throws IOException {
+        Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
+        if (c.getResponseCode() != 206 || !m.matches() || length <= 0 || start < 0) return false;
+        long end = number(m.group(2)), total = number(m.group(3));
+        String declared = c.getHeaderField("Content-Length");
+        return number(m.group(1)) == start
+                && end >= start
+                && end < total
+                && end - start == length - 1
+                && (expectedTotal < 0 || total == expectedTotal)
+                && (declared == null || number(declared) == length);
+    }
+
+    private static boolean strongTag(String tag) {
+        return tag.length() <= 1024 && tag.matches("\"[!#-~]*\"");
+    }
+
+    /** Bind persisted bytes to the exact final URL without writing signed URLs to the part directory. */
+    private static final class Resume {
+        final String urlId, tag;
+        final long total;
+
+        Resume(String urlId, String tag, long total) {
+            this.urlId = urlId;
+            this.tag = tag;
+            this.total = total;
+        }
+
+        static Resume read(File meta, long offset) {
+            if (offset <= 0 || !meta.isFile() || meta.length() > 8192) return null;
+            try {
+                JSONObject j = new JSONObject(readText(meta));
+                String tag = j.optString("etag");
+                long total = j.optLong("length", -1);
+                if (strongTag(tag) && total > offset)
+                    return new Resume(j.optString("target"), tag, total);
+            } catch (Exception ignored) {
+                // Legacy or interrupted sidecar: a full response is safer than guessing.
+            }
+            return null;
+        }
+
+        boolean matches(URL url) {
+            return urlId.equals(fingerprint(url.toString()));
+        }
+    }
+
     private void downloadDirect(Run run, String address) throws Exception {
         Task t = run.task;
         File part = workFile(t, ".part");
+        File meta = workFile(t, ".part.meta");
         long offset = part.isFile() ? part.length() : 0;
-        HttpURLConnection c;
-        try {
-            c = open(run, address, offset > 0 ? "bytes=" + offset + "-" : null);
-        } catch (HttpStatusException e) {
-            if (e.status != 416 || offset == 0) throw e;
-            part.delete();
-            offset = 0;
-            c = open(run, address, null);
-        }
+        Resume resume = Resume.read(meta, offset);
+        HttpURLConnection c = null;
         boolean playlist;
         try {
-            playlist = receive(run, c, part, offset);
+            if (resume != null) {
+                try {
+                    c = open(run, address, "bytes=" + offset + "-", resume);
+                    if (c.getResponseCode() == 206
+                            && (!resume.matches(c.getURL())
+                                    || !resume.tag.equals(c.getHeaderField("ETag"))
+                                    || !validSlice(
+                                            c, offset, resume.total - offset, resume.total))) {
+                        release(run, c);
+                        c = null;
+                    }
+                } catch (HttpStatusException e) {
+                    if (e.status != 416 && e.status != 412) throw e;
+                }
+            }
+            if (c == null) {
+                resume = null;
+                c = open(run, address, null);
+            }
+            playlist = receive(run, c, part, meta, resume, offset);
         } finally {
-            release(run, c);
+            if (c != null) release(run, c);
         }
+        check(run);
         if (playlist) {
             part.delete();
+            meta.delete();
             downloadHls(run, address);
             return;
         }
         File target = outputFile(t, t.ext.isEmpty() ? ".mp4" : t.ext);
         if (target.exists() && !target.delete()) throw new DownloadException("无法覆盖同名文件");
         if (!part.renameTo(target)) throw new DownloadException("无法保存下载文件");
+        meta.delete();
         synchronized (t) {
             t.path = target.getAbsolutePath();
             t.bytes = target.length();
@@ -896,25 +983,39 @@ final class DownloadManager {
         }
     }
 
+    private static String mediaType(HttpURLConnection c) throws DownloadException {
+        String type = text(c.getContentType()).toLowerCase(Locale.ROOT);
+        String encoding = text(c.getContentEncoding());
+        if (!encoding.isEmpty() && !"identity".equalsIgnoreCase(encoding))
+            throw new DownloadException("下载响应编码不受支持");
+        if (type.contains("text/html")
+                || type.contains("application/json")
+                || type.contains("application/xhtml")
+                || type.contains("multipart/byteranges"))
+            throw new DownloadException("下载地址返回的是网页或数据接口，暂不支持下载");
+        return type;
+    }
+
+    private static void requireSpace(File directory, long needed) throws DownloadException {
+        long free = directory.getUsableSpace();
+        if (free > 0 && free - 16 * MB < needed) throw new DownloadException("存储空间不足，请清理后重试");
+    }
+
     /** Streams the response into the part file; returns true when the body is an HLS playlist. */
-    private boolean receive(Run run, HttpURLConnection c, File part, long from) throws Exception {
+    private boolean receive(
+            Run run, HttpURLConnection c, File part, File meta, Resume resume, long offset)
+            throws Exception {
         Task t = run.task;
         int status = c.getResponseCode();
-        String type = text(c.getContentType()).toLowerCase(Locale.ROOT);
+        String type = mediaType(c);
+        boolean append = resume != null && status == 206;
+        if (!append && (status != 200 || c.getHeaderField("Content-Range") != null))
+            throw new DownloadException("服务器未返回完整视频");
         if (type.contains("mpegurl")) return true;
-        if (type.contains("text/html") || type.contains("application/json")) {
-            throw new DownloadException("下载地址返回的是网页或数据接口，暂不支持下载");
-        }
-        boolean append = from > 0 && status == 206;
-        long start = append ? from : 0;
-        long total = -1;
-        long length = number(c.getHeaderField("Content-Length"));
-        if (length >= 0) total = start + length;
-        String range = c.getHeaderField("Content-Range");
-        if (range != null && range.lastIndexOf('/') >= 0) {
-            long full = number(range.substring(range.lastIndexOf('/') + 1));
-            if (full > 0) total = full;
-        }
+        long start = append ? offset : 0;
+        long total = append ? resume.total : number(c.getHeaderField("Content-Length"));
+        if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null))
+            throw new DownloadException("视频长度无效");
         if (t.ext.isEmpty()) t.ext = extension(c.getURL().getPath(), type);
         synchronized (t) {
             t.bytes = start;
@@ -924,11 +1025,27 @@ final class DownloadManager {
         }
         try (BufferedInputStream in = new BufferedInputStream(c.getInputStream(), 65536)) {
             if (start == 0 && isPlaylist(in)) return true;
-            try (OutputStream out = new FileOutputStream(part, append)) {
-                copy(run, in, out);
+            File dir = part.getParentFile();
+            requireSpace(dir, Math.max(0, total - part.length()));
+            // Invalidate the old validator before truncating. A crash must never tag old bytes as
+            // new.
+            if (!append && meta.exists() && !meta.delete()) throw new DownloadException("无法更新续传信息");
+            try (OutputStream out =
+                    new BufferedOutputStream(new FileOutputStream(part, append), 65536)) {
+                String tag = text(c.getHeaderField("ETag"));
+                if (!append && strongTag(tag) && total > 0) {
+                    writeUtf8Atomic(
+                            meta,
+                            new JSONObject()
+                                    .put("etag", tag)
+                                    .put("target", fingerprint(c.getURL().toString()))
+                                    .put("length", total)
+                                    .toString());
+                }
+                copy(run, in, out, dir, total - start);
             }
         }
-        if (total > 0 && part.length() < total) {
+        if (part.length() == 0 || (total > 0 && part.length() != total)) {
             throw new DownloadException("下载不完整，请稍后重试");
         }
         return false;
@@ -948,11 +1065,19 @@ final class DownloadManager {
         return text.startsWith("#EXTM3U");
     }
 
-    private void copy(Run run, InputStream in, OutputStream out) throws IOException {
+    private void copy(Run run, InputStream in, OutputStream out, File dir, long remaining)
+            throws IOException {
+        long received = 0, nextCheck = 8 * MB;
         byte[] buffer = new byte[65536];
         int n;
         while ((n = in.read(buffer)) != -1) {
             check(run);
+            received += n;
+            if (remaining >= 0 && received > remaining) throw new DownloadException("下载超过预期长度");
+            if (received >= nextCheck) {
+                requireSpace(dir, n);
+                nextCheck = received + 8 * MB;
+            }
             out.write(buffer, 0, n);
             count(run.task, n);
         }
@@ -1001,7 +1126,7 @@ final class DownloadManager {
             t.total = -1;
         }
         ExecutorService workers = Executors.newFixedThreadPool(SEGMENT_THREADS, THREADS);
-        List<Future<Void>> jobs = new ArrayList<>();
+        SegmentWindow jobs = new SegmentWindow();
         try {
             for (int i = 0; i < count; i++) {
                 File target = segmentFile(parts, i);
@@ -1014,9 +1139,9 @@ final class DownloadManager {
                         };
                 jobs.add(workers.submit(job));
             }
-            for (Future<Void> pending : jobs) await(pending);
+            jobs.finish();
         } finally {
-            workers.shutdownNow();
+            stopWorkers(run, workers);
         }
         File init = null;
         if (media.init != null) {
@@ -1025,12 +1150,16 @@ final class DownloadManager {
         }
         File output = outputFile(t, media.init != null ? ".mp4" : ".ts");
         File merging = new File(output.getPath() + ".tmp");
+        requireSpace(parts, partsBytes(parts));
         try (OutputStream out = new FileOutputStream(merging)) {
             if (init != null) append(init, out);
             for (int i = 0; i < count; i++) {
                 check(run);
                 append(segmentFile(parts, i), out);
             }
+        } catch (IOException e) {
+            merging.delete();
+            throw e;
         }
         if (output.exists() && !output.delete()) throw new DownloadException("无法覆盖同名文件");
         if (!merging.renameTo(output)) throw new DownloadException("无法保存合并后的视频文件");
@@ -1110,8 +1239,8 @@ final class DownloadManager {
      * .hls/master.m3u8} bundle preserving every discontinuity and MAP boundary so hardware
      * MediaCodec resets cleanly instead of blue-screening or crashing mid-playback.
      */
-    private void downloadSingleTrackHlsBundle(
-            Run run, Task t, Media videoMedia, File parts) throws Exception {
+    private void downloadSingleTrackHlsBundle(Run run, Task t, Media videoMedia, File parts)
+            throws Exception {
         List<Segment> vInits = distinctInits(videoMedia);
         boolean vFmp4 = !vInits.isEmpty();
         int vCount = videoMedia.segments.size();
@@ -1126,7 +1255,7 @@ final class DownloadManager {
             t.total = -1;
         }
         ExecutorService workers = Executors.newFixedThreadPool(SEGMENT_THREADS, THREADS);
-        List<Future<Void>> jobs = new ArrayList<>();
+        SegmentWindow jobs = new SegmentWindow();
         try {
             for (int idx = 0; idx < vInits.size(); idx++) {
                 final Segment initSeg = vInits.get(idx);
@@ -1151,9 +1280,9 @@ final class DownloadManager {
                                     return null;
                                 }));
             }
-            for (Future<Void> pending : jobs) await(pending);
+            jobs.finish();
         } finally {
-            workers.shutdownNow();
+            stopWorkers(run, workers);
         }
         check(run);
         long bundleBytes = 0;
@@ -1174,8 +1303,7 @@ final class DownloadManager {
         File videoPlaylist = new File(parts, "video.m3u8");
         File masterPlaylist = new File(parts, "master.m3u8");
         String initFileName = vFmp4 ? localInitFileName("v", 0, vInits.size()) : null;
-        writeUtf8Atomic(
-                videoPlaylist, buildLocalMediaPlaylist(videoMedia, "v", initFileName));
+        writeUtf8Atomic(videoPlaylist, buildLocalMediaPlaylist(videoMedia, "v", initFileName));
         writeUtf8Atomic(masterPlaylist, buildLocalSingleTrackMasterPlaylist(videoMedia));
         bundleBytes += videoPlaylist.length() + masterPlaylist.length();
 
@@ -1229,7 +1357,7 @@ final class DownloadManager {
         }
 
         ExecutorService workers = Executors.newFixedThreadPool(SEGMENT_THREADS, THREADS);
-        List<Future<Void>> jobs = new ArrayList<>();
+        SegmentWindow jobs = new SegmentWindow();
         try {
             for (int idx = 0; idx < vInits.size(); idx++) {
                 final Segment initSeg = vInits.get(idx);
@@ -1277,9 +1405,9 @@ final class DownloadManager {
                                     return null;
                                 }));
             }
-            for (Future<Void> pending : jobs) await(pending);
+            jobs.finish();
         } finally {
-            workers.shutdownNow();
+            stopWorkers(run, workers);
         }
 
         check(run);
@@ -1468,6 +1596,34 @@ final class DownloadManager {
         }
     }
 
+    private static void stopWorkers(Run run, ExecutorService workers) {
+        workers.shutdownNow();
+        if (workers.isTerminated()) return;
+        abort(run);
+        boolean interrupted = false;
+        while (!workers.isTerminated()) {
+            try {
+                workers.awaitTermination(1, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    private static final class SegmentWindow {
+        private final java.util.ArrayDeque<Future<Void>> pending = new java.util.ArrayDeque<>();
+
+        void add(Future<Void> next) throws Exception {
+            pending.addLast(next);
+            if (pending.size() >= SEGMENT_THREADS * 3) await(pending.removeFirst());
+        }
+
+        void finish() throws Exception {
+            while (!pending.isEmpty()) await(pending.removeFirst());
+        }
+    }
+
     private static void await(Future<Void> job) throws Exception {
         try {
             job.get();
@@ -1481,6 +1637,13 @@ final class DownloadManager {
 
     private static File segmentFile(File parts, int index) {
         return new File(parts, String.format(Locale.ROOT, "%06d.seg", index));
+    }
+
+    private static long partsBytes(File parts) {
+        long bytes = 0;
+        File[] files = parts.listFiles();
+        if (files != null) for (File f : files) bytes += f.length();
+        return bytes;
     }
 
     private static void append(File file, OutputStream out) throws IOException {
@@ -1827,19 +1990,17 @@ final class DownloadManager {
         for (int attempt = 0; attempt < 3; attempt++) {
             check(run);
             try {
-                byte[] data = fetch(run, s.uri, s.range(), MAX_SEGMENT).data;
-                if (s.key != null) data = decrypt(data, key(run, s.key), s.iv);
-                if (counted) {
-                    String lowerName = target.getName().toLowerCase(Locale.ROOT);
-                    if (!lowerName.endsWith(".m4s") && !lowerName.endsWith(".mp4")) {
-                        data = stripDisguisedTsPrefix(data);
-                    }
-                }
+                String name = target.getName().toLowerCase(Locale.ROOT);
+                boolean probe = counted && !name.endsWith(".m4s") && !name.endsWith(".mp4");
                 File temp = new File(target.getPath() + ".tmp");
-                try (OutputStream out = new FileOutputStream(temp)) {
-                    out.write(data);
+                try {
+                    streamSegment(run, s, temp, probe);
+                    check(run);
+                    if (temp.length() <= 0) throw new DownloadException("分片内容为空");
+                    if (!temp.renameTo(target)) throw new DownloadException("无法写入分片文件");
+                } finally {
+                    if (temp.exists()) temp.delete();
                 }
-                if (!temp.renameTo(target)) throw new DownloadException("无法写入分片文件");
                 if (counted) {
                     synchronized (run.task) {
                         run.task.segments++;
@@ -1850,7 +2011,7 @@ final class DownloadManager {
                 if (stopped(run) || !retryable(e)) throw e;
                 last = e;
             }
-            Thread.sleep(800L * (attempt + 1));
+            if (attempt < 2) Thread.sleep(800L * (attempt + 1));
         }
         throw last;
     }
@@ -1875,14 +2036,84 @@ final class DownloadManager {
         return key;
     }
 
-    static byte[] decrypt(byte[] data, byte[] key, byte[] iv) throws DownloadException {
+    /** Only the possible TS prefix needs to be held in memory, even for AES-128 segments. */
+    private static final class SegmentSink {
+        private final OutputStream out;
+        private byte[] prefix;
+        private int used;
+
+        SegmentSink(OutputStream out, boolean probe) {
+            this.out = out;
+            if (probe) prefix = new byte[4096 + 376];
+        }
+
+        void write(byte[] data, int length) throws IOException {
+            int copied = 0;
+            if (prefix != null) {
+                copied = Math.min(length, prefix.length - used);
+                System.arraycopy(data, 0, prefix, used, copied);
+                used += copied;
+                if (used == prefix.length) flushPrefix();
+            }
+            if (length > copied) out.write(data, copied, length - copied);
+        }
+
+        void flushPrefix() throws IOException {
+            if (prefix == null) return;
+            int offset = findTsSyncOffset(prefix);
+            out.write(prefix, offset, used - offset);
+            prefix = null;
+        }
+    }
+
+    private void streamSegment(Run run, Segment s, File temp, boolean probe) throws Exception {
+        if (s.length > MAX_SEGMENT
+                || s.length == 0
+                || s.offset > Long.MAX_VALUE - Math.max(0, s.length))
+            throw new DownloadException("分片长度无效");
+        Cipher cipher = null;
+        if (s.key != null) {
+            cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    new SecretKeySpec(key(run, s.key), "AES"),
+                    new IvParameterSpec(s.iv));
+        }
+        HttpURLConnection c = open(run, s.uri, s.range());
         try {
-            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            SecretKeySpec spec = new SecretKeySpec(key, "AES");
-            cipher.init(Cipher.DECRYPT_MODE, spec, new IvParameterSpec(iv));
-            return cipher.doFinal(data);
+            String type = mediaType(c);
+            if (type.contains("mpegurl")) throw new DownloadException("分片地址返回了播放列表");
+            if (s.length > 0
+                    ? !validSlice(c, Math.max(0, s.offset), s.length, -1)
+                    : c.getResponseCode() != 200 || c.getHeaderField("Content-Range") != null)
+                throw new DownloadException("分片范围不匹配");
+            long expected = s.length > 0 ? s.length : number(c.getHeaderField("Content-Length"));
+            if (expected > MAX_SEGMENT || expected == 0) throw new DownloadException("分片大小无效");
+            requireSpace(temp.getParentFile(), Math.max(0, expected));
+            try (InputStream in = c.getInputStream();
+                    OutputStream out =
+                            new BufferedOutputStream(new FileOutputStream(temp), 65536)) {
+                SegmentSink sink = new SegmentSink(out, probe);
+                byte[] raw = new byte[65536];
+                byte[] decoded = cipher == null ? null : new byte[raw.length + 32];
+                int read = 0, n;
+                while ((n = in.read(raw)) != -1) {
+                    check(run);
+                    read += n;
+                    if (read > MAX_SEGMENT || (expected > 0 && read > expected))
+                        throw new DownloadException("分片超过大小限制");
+                    if (cipher == null) sink.write(raw, n);
+                    else sink.write(decoded, cipher.update(raw, 0, n, decoded));
+                    count(run.task, n);
+                }
+                if (read == 0 || (expected > 0 && read != expected)) throw new IOException("分片不完整");
+                if (cipher != null) sink.write(decoded, cipher.doFinal(decoded, 0));
+                sink.flushPrefix();
+            }
         } catch (GeneralSecurityException e) {
             throw new DownloadException("分片解密失败，密钥可能已失效");
+        } finally {
+            release(run, c);
         }
     }
 
@@ -1912,6 +2143,11 @@ final class DownloadManager {
     }
 
     private HttpURLConnection open(Run run, String address, String range) throws Exception {
+        return open(run, address, range, null);
+    }
+
+    private HttpURLConnection open(Run run, String address, String range, Resume resume)
+            throws Exception {
         URL next = new URL(Cms.normalizeHttp(address));
         if (run.credentialOrigin != null
                 && run.credentialOrigin.startsWith("https://")
@@ -1929,9 +2165,15 @@ final class DownloadManager {
             c.setRequestProperty("User-Agent", Cms.USER_AGENT);
             c.setRequestProperty("Accept-Encoding", "identity");
             for (Map.Entry<String, String> e : activeHeaders.entrySet()) {
+                if ("Range".equalsIgnoreCase(e.getKey())
+                        || "If-Range".equalsIgnoreCase(e.getKey())
+                        || "Accept-Encoding".equalsIgnoreCase(e.getKey())) continue;
                 c.setRequestProperty(e.getKey(), e.getValue());
             }
-            if (range != null) c.setRequestProperty("Range", range);
+            if (range != null && (resume == null || resume.matches(next))) {
+                c.setRequestProperty("Range", range);
+                if (resume != null) c.setRequestProperty("If-Range", resume.tag);
+            }
             synchronized (run.connections) {
                 run.connections.add(c);
             }
@@ -2046,6 +2288,8 @@ final class DownloadManager {
         String base = t.base;
         if (!base.isEmpty()) {
             new File(base + ".part").delete();
+            new File(base + ".part.meta").delete();
+            new File(base + ".part.meta.tmp").delete();
             new File(base + ".ts.tmp").delete();
             new File(base + ".mp4.tmp").delete();
             deleteTree(new File(base + ".parts"));

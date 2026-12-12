@@ -49,6 +49,47 @@ public final class Tv063OptimizationChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        TvSeriesScrapeDialog.MediaCandidate first =
+                new TvSeriesScrapeDialog.MediaCandidate(
+                        "douban", "123", "tv", "星河 第二季", "2025", 8.1, 12, "", "");
+        TvSeriesScrapeDialog.MediaCandidate remake =
+                new TvSeriesScrapeDialog.MediaCandidate(
+                        "douban", "456", "tv", "星河 第二季", "2025", 9.5, 12, "", "");
+        check(
+                TvSeriesScrapeDialog.uniqueExact(
+                                "星河 第二季 [4K]", "2025", "tv", Collections.singletonList(first))
+                        == first,
+                "TV scrape one exact work");
+        check(
+                TvSeriesScrapeDialog.uniqueExact(
+                                        "星河 第二季", "2025", "tv", Arrays.asList(first, remake))
+                                == null
+                        && TvSeriesScrapeDialog.uniqueExact(
+                                        "星河 第一季", "2025", "tv", Collections.singletonList(first))
+                                == null
+                        && TvSeriesScrapeDialog.uniqueExact(
+                                        "星河 第二季", "2025", "movie", Collections.singletonList(first))
+                                == null
+                        && TvSeriesScrapeDialog.uniqueExact(
+                                        "星河 第二季", "2024", "tv", Collections.singletonList(first))
+                                == null
+                        && TvSeriesScrapeDialog.uniqueExact(
+                                        "星河 第二季", "", "tv", Collections.singletonList(first))
+                                == null,
+                "TV scrape rejects ambiguous titles, wrong season, kind or year, and unknown year");
+        Cms.Video movieVariants = new Cms.Video();
+        movieVariants.title = "雨过天晴";
+        Cms.Line variants = new Cms.Line();
+        variants.episodes.add(ep("4K", "a"));
+        variants.episodes.add(ep("1080p", "b"));
+        movieVariants.lines.add(variants);
+        check(
+                TvSeriesScrapeDialog.mediaKind(movieVariants).isEmpty(),
+                "TV scrape: alternative cuts do not prove a series");
+        movieVariants.tag = "本地电影";
+        check(
+                "movie".equals(TvSeriesScrapeDialog.mediaKind(movieVariants)),
+                "TV scrape: preserve local movie kind");
         checkItem1UpdateScreen();
         checkItem2SettingsFocus();
         checkItem3UpdateInstallFocus();

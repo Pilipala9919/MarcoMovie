@@ -73,6 +73,8 @@ final class MobileHeroArtworkResolver {
             String idPart;
             if (boundTmdbId > 0 && !mediaType.isEmpty()) {
                 idPart = "tmdb:" + mediaType + ":" + boundTmdbId;
+                // A later metadata response may supply a real backdrop after a poster fallback.
+                if (preferLandscape && !backdropUrl.isEmpty()) idPart += "|bd:" + backdropUrl;
             } else if (preferLandscape && !backdropUrl.isEmpty()) {
                 idPart = "bd:" + backdropUrl;
             } else if (!posterUrl.isEmpty()) {

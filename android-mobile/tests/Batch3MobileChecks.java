@@ -351,8 +351,8 @@ public final class Batch3MobileChecks {
         String mainAct = readUtf8(new File(srcRoot, "MainActivity.java"));
         check(
                 mainAct.contains("inlinePlayer.onActivityStop(keepBgPlay)")
-                        && mainAct.contains("mobilePrefs().getBoolean(Prefs.AUTO_PIP, true)"),
-                "P1 wiring: MainActivity.onStop controls inlinePlayer & aligns AUTO_PIP default=true");
+                        && mainAct.contains("mobilePrefs().getBoolean(Prefs.AUTO_PIP, false)"),
+                "P1 wiring: MainActivity.onStop controls inlinePlayer & aligns AUTO_PIP opt-in default=false");
 
         String rootShell = readUtf8(new File(srcRoot, "MobileRootShell.java"));
         check(

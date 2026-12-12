@@ -1885,7 +1885,10 @@ final class MobileDetailScreen {
             Cms.Episode ep,
             int epNumber,
             boolean forcePlay) {
-        int tapMode = a.mobilePrefs().getInt(Prefs.DETAIL_TAP_MODE, 0);
+        int tapMode =
+                MobilePlaybackPolicy.detailTapMode(
+                        a.mobilePrefs().getInt(Prefs.DETAIL_TAP_MODE, 0),
+                        a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer));
         if (!forcePlay && tapMode == 2) {
             awaitingExplicitReselection = false;
             userSelectedDetailTarget = true;
@@ -2280,7 +2283,8 @@ final class MobileDetailScreen {
                         small.getPixels(pixels, 0, bw, 0, 0, bw, bh);
                         if (small != bmp) small.recycle();
                         int[] tmp = new int[bw * bh];
-                        // 3-pass separable box blur: O(w*h*(2r+1)) instead of O(w*h*(2r+1)^2) (~8x faster)
+                        // 3-pass separable box blur: O(w*h*(2r+1)) instead of O(w*h*(2r+1)^2) (~8x
+                        // faster)
                         for (int pass = 0; pass < 3; pass++) {
                             for (int y = 0; y < bh; y++) {
                                 int row = y * bw;
@@ -2296,7 +2300,10 @@ final class MobileDetailScreen {
                                         sb += c & 0xFF;
                                     }
                                     tmp[row + x] =
-                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
+                                            0xFF000000
+                                                    | ((sr / 9) << 16)
+                                                    | ((sg / 9) << 8)
+                                                    | (sb / 9);
                                 }
                             }
                             for (int x = 0; x < bw; x++) {
@@ -2312,7 +2319,10 @@ final class MobileDetailScreen {
                                         sb += c & 0xFF;
                                     }
                                     pixels[y * bw + x] =
-                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
+                                            0xFF000000
+                                                    | ((sr / 9) << 16)
+                                                    | ((sg / 9) << 8)
+                                                    | (sb / 9);
                                 }
                             }
                         }
@@ -2491,6 +2501,29 @@ final class MobileDetailScreen {
         return newArea > Math.round(curArea * 1.05) || (newIsHd && newArea >= curArea);
     }
 
+    /** UI thread only. A preview must not supersede its own pending landscape request. */
+    static final class ArtworkBinding {
+        private long generation;
+        private boolean landscapeApplied;
+        private boolean wide;
+
+        void begin(long generation, boolean preferLandscape) {
+            this.generation = generation;
+            wide = preferLandscape;
+            if (!wide) landscapeApplied = false;
+        }
+
+        boolean accept(long candidate, boolean landscape) {
+            if (candidate != generation || (landscapeApplied && !landscape)) return false;
+            landscapeApplied = wide && landscape;
+            return true;
+        }
+
+        long previewGeneration() {
+            return landscapeApplied ? -1 : generation;
+        }
+    }
+
     static final class PosterHookImageView extends ImageView {
         private final PortraitBackdropView target;
         private final Runnable onLoaded;
@@ -2664,7 +2697,7 @@ final class MobileDetailScreen {
         final Cms.Video[] activeVideoRef = {listing};
         final DetailPostureHost[] hostRef = {null};
         final boolean[] loadingDetached = {false};
-        final boolean[] hasLandscapeBackdropApplied = {false};
+        final ArtworkBinding artworkBinding = new ArtworkBinding();
 
         LinearLayout outerStack = a.vertical();
         InlineSlot inlineSlot = new InlineSlot(a);
@@ -2808,6 +2841,17 @@ final class MobileDetailScreen {
         siteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         ratingRow.addView(siteBadge);
 
+        final TextView scrapeBadge = a.text("刮削", 12f, p.accent);
+        scrapeBadge.setContentDescription("作品刮削与分集校正");
+        scrapeBadge.setGravity(Gravity.CENTER);
+        scrapeBadge.setMinHeight(a.dp(40));
+        scrapeBadge.setPadding(a.dp(12), a.dp(4), a.dp(12), a.dp(4));
+        scrapeBadge.setBackground(MobileTheme.subtleBg(a, 999));
+        scrapeBadge.setVisibility(View.GONE);
+        ratingRow.addView(scrapeBadge, 0);
+        final org.json.JSONObject[] binding = {null};
+        final TextView[] tmdbBadge = {null};
+
         final Runnable rebindArtworkAndLogo =
                 () -> {
                     if (a.isFinishing() || ticket != a.generation || a.current != screen) return;
@@ -2827,6 +2871,14 @@ final class MobileDetailScreen {
                                     ? curSpec.detailHeroTitleMaxHeightPx
                                     : a.dp(80);
                     String mediaType = resolveDetailMediaType(curV);
+                    String displayWork =
+                            binding[0] == null
+                                    ? safeTrim(curV.title)
+                                    : binding[0].optString("title", safeTrim(curV.title));
+                    String displayPoster =
+                            binding[0] == null
+                                    ? safeTrim(curV.poster)
+                                    : binding[0].optString("poster", safeTrim(curV.poster));
                     String yearStr =
                             !activeTmdbYear.isEmpty() ? activeTmdbYear : safeTrim(curV.year);
                     String areaStr =
@@ -2848,7 +2900,7 @@ final class MobileDetailScreen {
                                 new MobileClearLogoResolver.LogoRequest(
                                         activeTmdbId,
                                         mediaType,
-                                        safeTrim(curV.title),
+                                        displayWork,
                                         activeTmdbOriginalTitle,
                                         yearStr,
                                         preferredLanguageForDetail(curV),
@@ -2857,11 +2909,13 @@ final class MobileDetailScreen {
                                         effectivePrivateArt,
                                         titleMaxW,
                                         titleMaxH);
-                        artisticTitleView.bindWork(a, logoReq, safeTrim(curV.title), genreHint);
+                        artisticTitleView.bindWork(a, logoReq, displayWork, genreHint);
                     }
                     if (immersiveBackdrop != null) {
                         final boolean preferLand =
                                 curSpec != null && curSpec.detailHeroPreferLandscapeArt;
+                        final long artGen = immersiveBackdrop.nextBindGeneration();
+                        artworkBinding.begin(artGen, preferLand);
                         final boolean isFixture = isQaFixture;
                         int slotW =
                                 h != null && h.lastHeroStageWidthPx > 0
@@ -2876,15 +2930,14 @@ final class MobileDetailScreen {
                         if (isFixture
                                 || preferLand
                                 || !activeTmdbBackdropUrl.isEmpty()
-                                || !isHttpUrl(curV.poster)) {
-                            final long artGen = immersiveBackdrop.nextBindGeneration();
+                                || !isHttpUrl(displayPoster)) {
                             MobileHeroArtworkResolver.HeroArtRequest artReq =
                                     new MobileHeroArtworkResolver.HeroArtRequest(
                                             activeTmdbId,
                                             mediaType,
-                                            safeTrim(curV.title),
+                                            displayWork,
                                             yearStr,
-                                            safeTrim(curV.poster),
+                                            displayPoster,
                                             activeTmdbBackdropUrl,
                                             preferLand,
                                             effectivePrivateArt,
@@ -2899,7 +2952,10 @@ final class MobileDetailScreen {
                                                 || a.current != screen) {
                                             return;
                                         }
-                                        if (art == null || !art.isValid()) return;
+                                        if (art == null
+                                                || !art.isValid()
+                                                || !artworkBinding.accept(artGen, art.isLandscape))
+                                            return;
                                         DetailPostureHost liveH = hostRef[0];
                                         MobilePostureLayout.Spec liveS =
                                                 liveH != null && liveH.activeSpec != null
@@ -2925,6 +2981,12 @@ final class MobileDetailScreen {
                                                                     .MODE_WIDE_LANDSCAPE_16_9
                                                             : MobileImmersiveBackdropView
                                                                     .MODE_FULL_BLEED_PORTRAIT;
+                                            if (liveS.detailHeroPreferLandscapeArt
+                                                    && !art.isLandscape) {
+                                                dispMode =
+                                                        MobileImmersiveBackdropView
+                                                                .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                                            }
                                             scrimMode =
                                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                                         } else if (liveS != null
@@ -2942,10 +3004,15 @@ final class MobileDetailScreen {
                                             dispMode =
                                                     MobileImmersiveBackdropView
                                                             .MODE_FULL_BLEED_PORTRAIT;
+                                            if (liveS.detailHeroPreferLandscapeArt
+                                                    && !art.isLandscape) {
+                                                dispMode =
+                                                        MobileImmersiveBackdropView
+                                                                .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                                            }
                                             scrimMode =
                                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                                         }
-                                        hasLandscapeBackdropApplied[0] = art.isLandscape;
                                         immersiveBackdrop.configureAppearance(
                                                 dispMode, scrimMode, p.isDark, p.bgCanvas, reduced);
                                         immersiveBackdrop.setArtwork(
@@ -2982,7 +3049,8 @@ final class MobileDetailScreen {
                     MobilePostureLayout.Spec liveS =
                             liveH != null && liveH.activeSpec != null ? liveH.activeSpec : initSpec;
                     boolean preferLand = liveS != null && liveS.detailHeroPreferLandscapeArt;
-                    if (preferLand && hasLandscapeBackdropApplied[0]) return;
+                    long artGen = artworkBinding.previewGeneration();
+                    if (preferLand && artGen < 0) return;
                     boolean isLand = bmp.getWidth() > bmp.getHeight() * 1.15f;
                     int amb = backdropView.getAmbientColor();
                     boolean reduced =
@@ -2997,7 +3065,14 @@ final class MobileDetailScreen {
                         dispMode = MobileImmersiveBackdropView.MODE_TABLETOP_TOP_MEDIA;
                         scrimMode = MobileImmersiveBackdropView.SCRIM_NONE;
                     } else if (liveS != null && liveS.detailIsTwoPane) {
-                        dispMode = MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT;
+                        dispMode =
+                                !preferLand
+                                        ? MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT
+                                        : (isLand
+                                                ? MobileImmersiveBackdropView
+                                                        .MODE_WIDE_LANDSCAPE_16_9
+                                                : MobileImmersiveBackdropView
+                                                        .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION);
                         scrimMode = MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                     } else if (preferLand && !isLand) {
                         dispMode = MobileImmersiveBackdropView.MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
@@ -3012,7 +3087,6 @@ final class MobileDetailScreen {
                                         ? MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE
                                         : MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                     }
-                    long artGen = immersiveBackdrop.nextBindGeneration();
                     immersiveBackdrop.configureAppearance(
                             dispMode, scrimMode, p.isDark, p.bgCanvas, reduced);
                     immersiveBackdrop.setArtwork(artGen, bmp, isLand, amb, amb, amb, 0.25f);
@@ -3022,94 +3096,122 @@ final class MobileDetailScreen {
         final boolean isOfflineQaFixture =
                 (s != null && "qa_fixture".equals(s.key))
                         || (listing.poster != null && listing.poster.startsWith("fixture://"));
-        if (TmdbService.isConfigured(a)) {
-            if (!isOfflineQaFixture) {
-                a.ui.postDelayed(
-                        () -> {
-                            if (a.isFinishing()
-                                    || a.isDestroyed()
-                                    || ticket != a.generation
-                                    || a.current != screen) {
-                                return;
-                            }
-                            TmdbService.enrichDetailAsync(
-                                    a,
-                                    initialDisplayTitle,
-                                    SeasonParser.parseSeasonMeta(initialDisplayTitle).seasonNumber,
-                                    meta -> {
-                                        if (meta == null
-                                                || a.isFinishing()
+        final Runnable enrichVerified =
+                () -> {
+                    final Cms.Video target = activeVideoRef[0];
+                    if (TmdbService.isConfigured(a)) {
+                        if (!isOfflineQaFixture && binding[0] == null) {
+                            a.ui.postDelayed(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || a.isDestroyed()
                                                 || ticket != a.generation
-                                                || a.current != screen) {
+                                                || a.current != screen
+                                                || binding[0] != null
+                                                || target != activeVideoRef[0]) {
                                             return;
                                         }
-                                        activeTmdbId = meta.tmdbId;
-                                        activeTmdbIsTv = meta.isTv;
-                                        activeTmdbOriginalTitle = safeTrim(meta.originalTitle);
-                                        activeTmdbOriginalLang = safeTrim(meta.originalLanguage);
-                                        activeTmdbOriginCountries =
-                                                meta.originCountries != null
-                                                                && !meta.originCountries.isEmpty()
-                                                        ? TextUtils.join(",", meta.originCountries)
-                                                        : "";
-                                        activeTmdbBackdropUrl = safeTrim(meta.backdropUrl);
-                                        activeTmdbGenres = safeTrim(meta.genres);
-                                        activeTmdbYear = safeTrim(meta.releaseYear);
-                                        activeTmdbEpisodes.putAll(meta.episodes);
-                                        TextView tmdb =
-                                                a.text(
-                                                        meta.voteAverage > 0
-                                                                ? String.format(
-                                                                        Locale.US,
-                                                                        "TMDB %.1f",
-                                                                        meta.voteAverage)
-                                                                : "TMDB",
-                                                        11.5f,
-                                                        p.accent);
-                                        tmdb.setPadding(a.dp(7), a.dp(4), a.dp(7), a.dp(4));
-                                        ratingRow.addView(tmdb);
-                                        tmdb.setOnClickListener(
-                                                view -> {
-                                                    String tmdbTitle =
-                                                            meta.title
-                                                                    + (meta.releaseYear.isEmpty()
-                                                                            ? ""
-                                                                            : " · "
-                                                                                    + meta.releaseYear);
-                                                    StringBuilder tmdbBody = new StringBuilder();
-                                                    if (meta.genres != null
-                                                            && !meta.genres.trim().isEmpty()) {
-                                                        tmdbBody.append(meta.genres.trim())
-                                                                .append("\n\n");
+                                        TmdbService.enrichDetailAsync(
+                                                a,
+                                                target,
+                                                meta -> {
+                                                    if (meta == null
+                                                            || a.isFinishing()
+                                                            || ticket != a.generation
+                                                            || a.current != screen
+                                                            || binding[0] != null
+                                                            || target != activeVideoRef[0]) {
+                                                        return;
                                                     }
-                                                    if (meta.overview != null
-                                                            && !meta.overview.trim().isEmpty()) {
-                                                        tmdbBody.append(meta.overview.trim());
-                                                    }
-                                                    if (meta.castLine != null
-                                                            && !meta.castLine.trim().isEmpty()) {
-                                                        if (tmdbBody.length() > 0)
-                                                            tmdbBody.append("\n\n");
-                                                        tmdbBody.append(meta.castLine.trim());
-                                                    }
-                                                    showSynopsisBottomSheet(
-                                                            a,
-                                                            tmdbTitle,
-                                                            meta.voteAverage > 0
-                                                                    ? String.format(
-                                                                            Locale.US,
-                                                                            "TMDB %.1f 分",
-                                                                            meta.voteAverage)
-                                                                    : "TMDB 影片资料",
-                                                            tmdbBody.toString());
+                                                    activeTmdbId = meta.tmdbId;
+                                                    activeTmdbIsTv = meta.isTv;
+                                                    activeTmdbOriginalTitle =
+                                                            safeTrim(meta.originalTitle);
+                                                    activeTmdbOriginalLang =
+                                                            safeTrim(meta.originalLanguage);
+                                                    activeTmdbOriginCountries =
+                                                            meta.originCountries != null
+                                                                            && !meta.originCountries
+                                                                                    .isEmpty()
+                                                                    ? TextUtils.join(
+                                                                            ",",
+                                                                            meta.originCountries)
+                                                                    : "";
+                                                    activeTmdbBackdropUrl =
+                                                            safeTrim(meta.backdropUrl);
+                                                    activeTmdbGenres = safeTrim(meta.genres);
+                                                    activeTmdbYear = safeTrim(meta.releaseYear);
+                                                    activeTmdbEpisodes.putAll(meta.episodes);
+                                                    TextView tmdb =
+                                                            a.text(
+                                                                    meta.voteAverage > 0
+                                                                            ? String.format(
+                                                                                    Locale.US,
+                                                                                    "TMDB %.1f",
+                                                                                    meta.voteAverage)
+                                                                            : "TMDB",
+                                                                    11.5f,
+                                                                    p.accent);
+                                                    tmdb.setPadding(
+                                                            a.dp(7), a.dp(4), a.dp(7), a.dp(4));
+                                                    if (tmdbBadge[0] != null)
+                                                        ratingRow.removeView(tmdbBadge[0]);
+                                                    tmdbBadge[0] = tmdb;
+                                                    ratingRow.addView(tmdb);
+                                                    tmdb.setOnClickListener(
+                                                            view -> {
+                                                                String tmdbTitle =
+                                                                        meta.title
+                                                                                + (meta.releaseYear
+                                                                                                .isEmpty()
+                                                                                        ? ""
+                                                                                        : " · "
+                                                                                                + meta.releaseYear);
+                                                                StringBuilder tmdbBody =
+                                                                        new StringBuilder();
+                                                                if (meta.genres != null
+                                                                        && !meta.genres
+                                                                                .trim()
+                                                                                .isEmpty()) {
+                                                                    tmdbBody.append(
+                                                                                    meta.genres
+                                                                                            .trim())
+                                                                            .append("\n\n");
+                                                                }
+                                                                if (meta.overview != null
+                                                                        && !meta.overview
+                                                                                .trim()
+                                                                                .isEmpty()) {
+                                                                    tmdbBody.append(
+                                                                            meta.overview.trim());
+                                                                }
+                                                                if (meta.castLine != null
+                                                                        && !meta.castLine
+                                                                                .trim()
+                                                                                .isEmpty()) {
+                                                                    if (tmdbBody.length() > 0)
+                                                                        tmdbBody.append("\n\n");
+                                                                    tmdbBody.append(
+                                                                            meta.castLine.trim());
+                                                                }
+                                                                showSynopsisBottomSheet(
+                                                                        a,
+                                                                        tmdbTitle,
+                                                                        meta.voteAverage > 0
+                                                                                ? String.format(
+                                                                                        Locale.US,
+                                                                                        "TMDB %.1f 分",
+                                                                                        meta.voteAverage)
+                                                                                : "TMDB 影片资料",
+                                                                        tmdbBody.toString());
+                                                            });
+                                                    rebindArtworkAndLogo.run();
                                                 });
-                                        rebindArtworkAndLogo.run();
-                                    });
-                        },
-                        240L);
-            }
-        }
-
+                                    },
+                                    240L);
+                        }
+                    }
+                };
         updateRatingBadges(doubanBadge, rtBadge, listing, 0.0);
 
         if (!isOfflineQaFixture && !a.privateMode) {
@@ -3424,21 +3526,77 @@ final class MobileDetailScreen {
                     v.title = Cms.resolveBestTitle(v.title, listing.title);
                     activeVideoRef[0] = v;
                     syncFavStyle.run();
-                    titleView.setText(v.title);
-                    posterTitle.setText(v.title);
-                    syncInlineSheetTitle(inlineSheet[0], v.title);
-                    rebindArtworkAndLogo.run();
-                    if (!Objects.equals(v.poster, listing.poster)
-                            && v.poster != null
-                            && !v.poster.isEmpty()
-                            && !v.poster.startsWith("fixture://")) {
-                        a.poster(v.poster, posterHook, true);
+                    final Runnable refreshBinding =
+                            () -> {
+                                if (ticket != a.generation
+                                        || a.current != screen
+                                        || v != activeVideoRef[0]) return;
+                                binding[0] = MobileSeriesScrape.load(a, curSite, v);
+                                if (tmdbBadge[0] != null) ratingRow.removeView(tmdbBadge[0]);
+                                activeTmdbId = 0;
+                                activeTmdbEpisodes.clear();
+                                activeTmdbOriginalTitle = "";
+                                activeTmdbOriginalLang = "";
+                                activeTmdbOriginCountries = "";
+                                activeTmdbBackdropUrl = "";
+                                activeTmdbGenres = "";
+                                activeTmdbYear =
+                                        binding[0] == null ? "" : binding[0].optString("year", "");
+                                String display =
+                                        binding[0] == null
+                                                ? v.title
+                                                : binding[0].optString("title", v.title);
+                                titleView.setText(display);
+                                posterTitle.setText(display);
+                                syncInlineSheetTitle(inlineSheet[0], display);
+                                scrapeBadge.setText(binding[0] == null ? "刮削" : "已绑定");
+                                rebindArtworkAndLogo.run();
+                                String cover =
+                                        binding[0] == null
+                                                ? v.poster
+                                                : binding[0].optString("poster", v.poster);
+                                if (cover != null
+                                        && !cover.isEmpty()
+                                        && !cover.startsWith("fixture://")
+                                        && (binding[0] != null
+                                                || !Objects.equals(cover, listing.poster)))
+                                    a.poster(cover, posterHook, true);
+                                enrichVerified.run();
+                            };
+                    scrapeBadge.setVisibility(View.GONE);
+                    scrapeBadge.setTag(null);
+                    if (!a.privateMode
+                            && !isOfflineQaFixture
+                            && curSite != null
+                            && !MobileCuratedDiscovery.isCuratedSite(curSite)) {
+                        scrapeBadge.setTag(MobileSeriesScrape.key(a, curSite, v));
+                        scrapeBadge.setVisibility(View.VISIBLE);
+                        scrapeBadge.setOnClickListener(
+                                anchor ->
+                                        MobileScrapeDialog.show(
+                                                a,
+                                                curSite,
+                                                v,
+                                                anchor,
+                                                () -> {
+                                                    if (a.current != screen
+                                                            || ticket != a.generation) return;
+                                                    if (a.inlinePlayer != null
+                                                            && !a.inlinePlayer.isClosed()) {
+                                                        refreshBinding.run();
+                                                        a.toast("播放不中断，简介和分集列表将在重新打开详情时更新");
+                                                    } else {
+                                                        MobileDetailScreen.show(a, curSite, v, v);
+                                                    }
+                                                }));
                     }
+                    refreshBinding.run();
                     String pKey =
                             (v.title == null ? "" : v.title)
                                     + "|"
                                     + (v.poster == null ? "" : v.poster);
-                    if ((v.poster == null || !v.poster.startsWith("fixture://"))
+                    if (binding[0] == null
+                            && (v.poster == null || !v.poster.startsWith("fixture://"))
                             && !pKey.equals(resolvedPosterKey[0])) {
                         resolvedPosterKey[0] = pKey;
                         resolveHdPortraitPosterCompat(
@@ -3495,7 +3653,11 @@ final class MobileDetailScreen {
                     }
 
                     // Animated Expandable Synopsis Card (borderless bgCard + rotating chevron)
-                    final String descRaw = sanitizeSynopsisText(v.description);
+                    String matchedSynopsis =
+                            binding[0] == null ? "" : binding[0].optString("synopsis", "");
+                    final String descRaw =
+                            sanitizeSynopsisText(
+                                    matchedSynopsis.isEmpty() ? v.description : matchedSynopsis);
                     final String castRaw =
                             (v.actor != null && !v.actor.trim().isEmpty())
                                     ? "演职员：" + sanitizeSynopsisText(v.actor)
@@ -3807,8 +3969,7 @@ final class MobileDetailScreen {
                                         loadingState, new LinearLayout.LayoutParams(-1, -2));
                             }
                             loadingState.setVisibility(View.VISIBLE);
-                            loadingState.setText(
-                                    "原片源暂不可用，正在从当前订阅匹配《" + listing.title + "》…");
+                            loadingState.setText("原片源暂不可用，正在从当前订阅匹配《" + listing.title + "》…");
                             resolveCuratedFromUserSources(
                                     a,
                                     listing,
@@ -4239,9 +4400,7 @@ final class MobileDetailScreen {
                                             return;
                                         }
                                         loadingState.setText(
-                                                "您已添加的订阅源中暂未找到《"
-                                                        + targetVideo.title
-                                                        + "》的播放资源");
+                                                "您已添加的订阅源中暂未找到《" + targetVideo.title + "》的播放资源");
                                         TextView searchCta =
                                                 a.text("全源手动搜索", 13.5f, p.accentOnFill);
                                         searchCta.setTypeface(null, Typeface.BOLD);
@@ -4353,8 +4512,7 @@ final class MobileDetailScreen {
                                 || !context.matches(a.config, a.privateMode, a.engineEpoch)) {
                             return;
                         }
-                        if (CuratedSourceRace.getCached(
-                                        context.engineEpoch, item.title, a.config)
+                        if (CuratedSourceRace.getCached(context.engineEpoch, item.title, a.config)
                                 != null) {
                             return;
                         }
@@ -4364,8 +4522,7 @@ final class MobileDetailScreen {
                                     CuratedSourceRace.find(
                                             topSites,
                                             a.details,
-                                            cand ->
-                                                    matchPlayable(a, context, cand, queries, item),
+                                            cand -> matchPlayable(a, context, cand, queries, item),
                                             4500);
                             if (hit != null
                                     && context.matches(a.config, a.privateMode, a.engineEpoch)) {
@@ -4411,7 +4568,8 @@ final class MobileDetailScreen {
                 List<Cms.Video> found = Cms.listing(engine.search(q, 1, site.quickSearch)).videos;
                 okOutcome = true;
                 for (Cms.Video item : found) {
-                    int value = MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
+                    int value =
+                            MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
                     if (value >= 60 && value > score) {
                         best = item;
                         score = value;
@@ -5211,6 +5369,7 @@ final class MobileDetailScreen {
         cardScroll.addView(cardRow);
         bodyHost.addView(cardScroll, new LinearLayout.LayoutParams(-1, -2));
 
+        final org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
         for (int i = start; i < end; i++) {
             final int posIdx = descending ? (total - 1 - i) : i;
             final Cms.Episode ep = line.episodes.get(posIdx);
@@ -5361,6 +5520,8 @@ final class MobileDetailScreen {
                             : (disp.cleanTitle.startsWith("第")
                                     ? disp.cleanTitle
                                     : "第 " + (posIdx + 1) + " 集 · " + disp.cleanTitle);
+            String officialTitle = MobileSeriesScrape.episodeTitle(boundWork, video.title, ep.name);
+            if (!officialTitle.isEmpty()) headline = officialTitle;
             TextView headlineTv = a.text(headline, 13.5f, isCurrent ? p.accent : p.textPrimary);
             headlineTv.setTypeface(null, Typeface.BOLD);
             headlineTv.setSingleLine(true);

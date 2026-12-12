@@ -97,6 +97,9 @@ final class TvSourceCheck {
 
     // This cache belongs to the activity's UI thread. A new effective config drops old keys.
     private static final long SEARCH_TIMING_TTL_MS = 5 * 60_000L;
+    // A quick empty reply is not a usable poster. Give recent hits at most one
+    // large-catalog UI batching interval of head start, never a separate priority tier.
+    private static final long RECENT_HIT_CREDIT_MS = 180L;
     private static final long UNKNOWN_SEARCH_COST_MS = 2000L;
     private final Map<String, SearchTiming> searchTimings = new HashMap<>();
     private TvSearchContext timingContext;
@@ -120,7 +123,11 @@ final class TvSourceCheck {
 
     void recordSearchTiming(Cms.Site site, SearchCoordinator.Outcome outcome, long latencyMs, long now) {
         if (outcome == SearchCoordinator.Outcome.RESULT || outcome == SearchCoordinator.Outcome.EMPTY) {
-            if (latencyMs > 0) searchTimings.put(site.key, new SearchTiming(now, latencyMs));
+            if (latencyMs > 0) {
+                long credit = outcome == SearchCoordinator.Outcome.RESULT ? RECENT_HIT_CREDIT_MS : 0L;
+                // Negative costs preserve relative order among sub-180ms hits.
+                searchTimings.put(site.key, new SearchTiming(now, latencyMs - credit));
+            }
         } else if (outcome == SearchCoordinator.Outcome.FAILED
                 || outcome == SearchCoordinator.Outcome.TIMEOUT) {
             searchTimings.put(site.key, new SearchTiming(now, 12_000L));

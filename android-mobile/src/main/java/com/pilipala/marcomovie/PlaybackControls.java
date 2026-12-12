@@ -315,6 +315,7 @@ final class PlaybackControls {
     private boolean audioPrefAppliedForEpisode = false;
 
     void resetEpisodeTransientState() {
+        if (timeline != null) timeline.setSecondaryProgress(0);
         cancelPendingSkipTap();
         outroSkipCancelledForEpisode = false;
         subtitlePrefAppliedForEpisode = false;
@@ -420,6 +421,7 @@ final class PlaybackControls {
         lastSeekTimeMs = android.os.SystemClock.uptimeMillis();
         lastSeekTargetMs = Math.max(0, targetMs);
         SeekCommitGuard.forHost(a).beginSeek(lastSeekTargetMs);
+        timeline.setSecondaryProgress(0);
         timeline.setProgress(lastSeekTargetMs);
         onDanmuSeekSettled(lastSeekTargetMs);
     }
@@ -1882,6 +1884,7 @@ final class PlaybackControls {
                             a.player.seekTo(0);
                             a.player.start();
                             a.playing = true;
+                            a.syncAutoPip();
                         } else {
                             a.resumeAt = -1;
                             reload(false);
@@ -4381,6 +4384,7 @@ final class PlaybackControls {
                                     a.player.seekTo(0);
                                     a.player.start();
                                     a.playing = true;
+                                    a.syncAutoPip();
                                 } else {
                                     a.resumeAt = -1;
                                     reload(false);
@@ -4437,7 +4441,139 @@ final class PlaybackControls {
         dlgRef[0] = openMobilePlayerSheet("投屏与播放模式", body, this::showMobileMoreSheet);
     }
 
+    private int versionRequest;
+
+    private boolean currentVersionRequest(int request, int session, int serial) {
+        return a.playbackControls == this
+                && request == versionRequest
+                && session == a.fullscreenPlaybackSession
+                && serial == a.playbackResolveSerial
+                && (android.os.Build.VERSION.SDK_INT < 26 || !a.isInPictureInPictureMode())
+                && a.player != null
+                && a.prepared
+                && a.playbackLoading == null
+                && a.foreground
+                && !a.isFinishing()
+                && !a.switchingPrivacy;
+    }
+
+    private void showEmbyVersions(org.json.JSONObject metadata) {
+        final int request = ++versionRequest;
+        final int session = a.fullscreenPlaybackSession, serial = a.playbackResolveSerial;
+        final String itemId = metadata.optString("ItemId");
+        final String current = metadata.optString("MediaSourceId");
+        a.toast("正在获取 Emby 媒体版本…");
+        a.worker.execute(
+                () -> {
+                    try {
+                        MobileEmbyLibrary library = MobileEmbyAccounts.open(a, site.api);
+                        List<MobileEmbyLibrary.VideoVersion> versions =
+                                library.videoVersions(itemId);
+                        a.ui.post(
+                                () -> {
+                                    if (!currentVersionRequest(request, session, serial)) return;
+                                    List<String> labels = new ArrayList<>();
+                                    int selected = -1;
+                                    for (MobileEmbyLibrary.VideoVersion version : versions) {
+                                        boolean active = version.id.equals(current);
+                                        if (active) selected = labels.size();
+                                        labels.add(version.label + (active ? "（当前）" : ""));
+                                    }
+                                    if (labels.isEmpty() || (labels.size() == 1 && selected == 0)) {
+                                        message("Emby 未提供其他媒体版本");
+                                        return;
+                                    }
+                                    choose(
+                                            "Emby 媒体版本",
+                                            labels.toArray(new String[0]),
+                                            selected,
+                                            index -> {
+                                                if (index < 0
+                                                        || index >= versions.size()
+                                                        || !currentVersionRequest(
+                                                                request, session, serial)) return;
+                                                MobileEmbyLibrary.VideoVersion version =
+                                                        versions.get(index);
+                                                if (!current.equals(version.id))
+                                                    switchEmbyVersion(
+                                                            itemId, version, session, serial);
+                                            });
+                                });
+                    } catch (Exception unavailable) {
+                        a.ui.post(
+                                () -> {
+                                    if (currentVersionRequest(request, session, serial))
+                                        a.toast("无法获取 Emby 媒体版本");
+                                });
+                    }
+                });
+    }
+
+    private void switchEmbyVersion(
+            String itemId, MobileEmbyLibrary.VideoVersion version, int session, int serial) {
+        final int request = ++versionRequest;
+        final Cms.Episode raw = a.activeEpisode;
+        if (raw == null) return;
+        a.toast("正在切换 Emby 媒体版本…");
+        a.worker.execute(
+                () -> {
+                    try {
+                        MobileEmbyLibrary library = MobileEmbyAccounts.open(a, site.api);
+                        // Negotiate a fresh PlaybackInfo; never carry a prior URL or session
+                        // headers.
+                        org.json.JSONObject result = library.resolveVersion(itemId, version);
+                        Cms.Episode next = MediaOptions.episode(site, raw, result);
+                        a.ui.post(
+                                () -> {
+                                    if (!currentVersionRequest(request, session, serial)
+                                            || a.activeEpisode != raw) {
+                                        try {
+                                            library.track(result.getJSONObject("embySession"))
+                                                    .stop(0);
+                                        } catch (Exception ignored) {
+                                        }
+                                        return;
+                                    }
+                                    // Carry episode identity, never the previous version's playback
+                                    // URL.
+                                    for (String key :
+                                            new String[] {
+                                                "_tmdbId", "_isTv", "_seasonNum", "_epNum"
+                                            }) {
+                                        try {
+                                            if (resolved.media.has(key))
+                                                next.media.put(key, resolved.media.get(key));
+                                        } catch (org.json.JSONException ignored) {
+                                        }
+                                    }
+                                    VideoTrackOption.SwitchState state =
+                                            VideoTrackOption.SwitchState.capture(
+                                                    false,
+                                                    true,
+                                                    a.player.getCurrentPosition(),
+                                                    a.player.isPlaying());
+                                    // Zero means "look up history"; mark explicit start instead.
+                                    a.resumeAt =
+                                            state.resumePositionMs > 0
+                                                    ? state.resumePositionMs
+                                                    : -1;
+                                    SeekCommitGuard.forHost(a).pendingStartPaused =
+                                            state.startPaused;
+                                    markSleepTimerInPlaceSwitch();
+                                    a.playerPage(site, video, next);
+                                });
+                    } catch (Exception unavailable) {
+                        a.ui.post(
+                                () -> {
+                                    if (currentVersionRequest(request, session, serial))
+                                        a.toast("版本不可用，保留原播放");
+                                });
+                    }
+                });
+    }
+
     void showQualityAndVideoTrackSheet() {
+        ++versionRequest;
         final boolean isLiveMode = "live".equals(site.key);
         final org.json.JSONArray qualities =
                 resolved != null && resolved.media != null
@@ -4458,6 +4594,18 @@ final class PlaybackControls {
                         : new VideoTrackOption.SelectionState(true, -1, -1, "");
         final String activeRes = vtState.decodedResolution;
 
+        final org.json.JSONObject emby =
+                !isLiveMode
+                                && site.api != null
+                                && site.api.startsWith(MobileEmbyLibrary.PREFIX)
+                                && resolved != null
+                                && resolved.media != null
+                        ? resolved.media.optJSONObject("embySession")
+                        : null;
+        if (emby != null && qCount == 0 && videoTracks.size() < 2) {
+            showEmbyVersions(emby);
+            return;
+        }
         if (qCount == 0 && videoTracks.size() < 2) {
             message(
                     activeRes.isEmpty()
@@ -4467,6 +4615,7 @@ final class PlaybackControls {
         }
 
         List<String> items = new ArrayList<>();
+        if (emby != null) items.add("Emby 媒体版本 · 切换清晰度");
         final int qStart = items.size();
         for (int q = 0; q < qCount; q++) {
             org.json.JSONObject qObj = qualities.optJSONObject(q);
@@ -4494,6 +4643,10 @@ final class PlaybackControls {
                 items.toArray(new String[0]),
                 selected,
                 idx -> {
+                    if (idx == 0 && emby != null) {
+                        showEmbyVersions(emby);
+                        return;
+                    }
                     int qChoice = idx - qStart;
                     if (qChoice >= 0 && qChoice < qCount && qualities != null) {
                         org.json.JSONObject qObj = qualities.optJSONObject(qChoice);
@@ -7556,6 +7709,7 @@ final class PlaybackControls {
             }
         }
         a.playing = false;
+        a.syncAutoPip();
         if (a.getWindow() != null) {
             a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
@@ -7594,6 +7748,7 @@ final class PlaybackControls {
             transitioning = true;
             a.player.pause();
             a.playing = false;
+            a.syncAutoPip();
             a.playStatus.setText("已跳过片尾");
             a.showControls(true);
         }
@@ -7652,6 +7807,7 @@ final class PlaybackControls {
                         try {
                             a.player.pause();
                             a.playing = false;
+                            a.syncAutoPip();
                             if (a.playerChrome != null) a.playerChrome.update();
                         } catch (Throwable ignored) {
                         }
@@ -7795,6 +7951,7 @@ final class PlaybackControls {
                                 a.player.seekTo(0);
                                 a.player.start();
                                 a.playing = true;
+                                a.syncAutoPip();
                             } else {
                                 a.resumeAt = -1;
                                 reload(false);
@@ -8587,6 +8744,20 @@ final class PlaybackControls {
     }
 
     private void syncTimelineView(int position, int duration) {
+        boolean unavailable =
+                duration <= 0
+                        || a.player == null
+                        || !a.prepared
+                        || a.isLive()
+                        || a.isCast()
+                        || isUserSeeking()
+                        || SeekCommitGuard.forHost(a).isPendingSeek();
+        int buffered =
+                HudBuffer.secondary(
+                        position,
+                        duration,
+                        unavailable ? 0 : a.player.getBufferedPosition(),
+                        unavailable);
         if (duration > 0) {
             if (!timeline.isEnabled()) timeline.setEnabled(true);
             int max = Math.max(duration, position);
@@ -8598,6 +8769,7 @@ final class PlaybackControls {
             if (timeline.getMax() != 100) timeline.setMax(100);
             if (timeline.getProgress() != 0) timeline.setProgress(0);
         }
+        if (timeline.getSecondaryProgress() != buffered) timeline.setSecondaryProgress(buffered);
     }
 
     void visible(boolean visible) {

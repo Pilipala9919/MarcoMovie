@@ -168,6 +168,7 @@ public final class MobilePostureLayoutChecks {
         Spec p720 = MobilePostureLayout.compute(s720, 0, 0, 0, dp(84, d));
         check(
                 p720.posture == Posture.NEAR_SQUARE_INNER
+                        && !p720.detailHeroPreferLandscapeArt
                         && p720.nearSquareFitsTwoColumns
                         && p720.homeMode == HeroLayoutMode.DUAL_CABIN_LEFT_ART_RIGHT_INFO
                         && p720.detailMode == HeroLayoutMode.DUAL_CABIN_LEFT_ART_RIGHT_INFO
@@ -176,6 +177,28 @@ public final class MobilePostureLayoutChecks {
                         && p720.primaryPanePx.width() >= dp(316, d)
                         && p720.secondaryPanePx.width() >= dp(316, d),
                 "Viewport 4 (720x760dp bottom dock): NEAR_SQUARE_INNER activates DUAL_CABIN_LEFT_ART_RIGHT_INFO");
+
+        Spec innerLandscape =
+                MobilePostureLayout.compute(
+                        snapDp(
+                                760,
+                                720,
+                                d,
+                                1f,
+                                stdBars,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
+                        0,
+                        0,
+                        0,
+                        0);
+        check(
+                innerLandscape.detailIsTwoPane
+                        && innerLandscape.detailHeroPreferLandscapeArt
+                        && !innerLandscape.homeHeroPreferLandscapeArt
+                        && !p344.detailHeroPreferLandscapeArt,
+                "Rotated unfolded window prefers wide detail art only; compact cover stays portrait");
 
         // 5. 900x700 vertical center hinge -> BOOK_VERTICAL_HINGE (zero-thickness HALF_OPENED fold)
         FoldFeatureInfo vertFold =
@@ -191,6 +214,7 @@ public final class MobilePostureLayoutChecks {
         Spec p900 = MobilePostureLayout.compute(s900, 0, 0, 0, 0);
         check(
                 p900.posture == Posture.BOOK_VERTICAL_HINGE
+                        && p900.detailHeroPreferLandscapeArt
                         && p900.homeMode == HeroLayoutMode.BOOK_LEFT_ART_RIGHT_DECK
                         && p900.detailMode == HeroLayoutMode.BOOK_LEFT_ART_RIGHT_DECK
                         && p900.detailIsTwoPane
@@ -313,6 +337,7 @@ public final class MobilePostureLayoutChecks {
         int expected16x9 = Math.round(p1024.homeHeroWidthPx * 9f / 16f);
         check(
                 p1024.posture == Posture.TABLET_LANDSCAPE
+                        && p1024.detailHeroPreferLandscapeArt
                         && p1024.homeHeroHeightPx == expected16x9
                         && p1024.detailHeroHeightPx == expected16x9,
                 "Viewport 8b (1024x768dp + 94dp rail): exact 16:9 stage height ("
@@ -325,6 +350,7 @@ public final class MobilePostureLayoutChecks {
         Spec p390 = MobilePostureLayout.compute(s390, 0, 0, 0, dp(84, d));
         check(
                 p390.posture == Posture.SPLIT_COMPACT
+                        && !p390.detailHeroPreferLandscapeArt
                         && p390.homeMode == HeroLayoutMode.PORTRAIT_CENTERED
                         && p390.detailMode == HeroLayoutMode.PORTRAIT_CENTERED
                         && p390.homeHeroTitleCentered
@@ -429,6 +455,7 @@ public final class MobilePostureLayoutChecks {
                         0);
         check(
                 nearSquareLandRail.posture == Posture.NEAR_SQUARE_INNER
+                        && nearSquareLandRail.detailHeroPreferLandscapeArt
                         && !nearSquareLandRail.nearSquareFitsTwoColumns
                         && nearSquareLandRail.homeMode == HeroLayoutMode.COMPACT_SINGLE_CENTERED
                         && !nearSquareLandRail.detailIsTwoPane,

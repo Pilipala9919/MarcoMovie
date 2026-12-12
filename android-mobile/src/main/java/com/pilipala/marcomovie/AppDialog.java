@@ -171,6 +171,63 @@ final class AppDialog extends Dialog {
         return Math.max(minH, available);
     }
 
+    private int dialogWidth() {
+        android.graphics.Rect frame = new android.graphics.Rect();
+        a.getWindow().getDecorView().getWindowVisibleDisplayFrame(frame);
+        int available = a.windowWidth();
+        if (frame.width() > 0) available = Math.min(frame.width(), available);
+        int cap = a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660));
+        return Math.max(
+                1, MobileBottomSheet.boundedWidth(available, a.dp(a.isTvDevice() ? 72 : 32), cap));
+    }
+
+    /** Keep actions pinned normally; let the entire dialog scroll in very short IME windows. */
+    private ScrollView mobileViewport(LinearLayout panel, FrameLayout clip, LinearLayout content) {
+        ScrollView shell =
+                new ScrollView(a) {
+                    @Override
+                    protected void onMeasure(int widthSpec, int heightSpec) {
+                        int width =
+                                Math.max(
+                                        1,
+                                        MeasureSpec.getSize(widthSpec)
+                                                - panel.getPaddingLeft()
+                                                - panel.getPaddingRight());
+                        int childWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+                        int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                        int chrome = panel.getPaddingTop() + panel.getPaddingBottom();
+                        for (int i = 0; i < panel.getChildCount(); i++) {
+                            View child = panel.getChildAt(i);
+                            if (child == clip || child.getVisibility() == GONE) continue;
+                            LinearLayout.LayoutParams lp =
+                                    (LinearLayout.LayoutParams) child.getLayoutParams();
+                            child.measure(
+                                    childWidth,
+                                    lp.height >= 0
+                                            ? MeasureSpec.makeMeasureSpec(
+                                                    lp.height, MeasureSpec.EXACTLY)
+                                            : natural);
+                            chrome += child.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
+                        }
+                        content.measure(childWidth, natural);
+                        int cap =
+                                MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                                        ? a.windowHeight()
+                                        : MeasureSpec.getSize(heightSpec);
+                        int remaining = Math.max(0, cap - chrome - a.dp(24));
+                        int desired = Math.max(a.dp(24), content.getMeasuredHeight());
+                        int next = remaining < a.dp(72) ? desired : Math.min(remaining, desired);
+                        if (clip.getLayoutParams().height != next) {
+                            clip.getLayoutParams().height = next;
+                            panel.forceLayout();
+                        }
+                        super.onMeasure(widthSpec, heightSpec);
+                    }
+                };
+        shell.addView(panel, new ScrollView.LayoutParams(-1, -2));
+        return shell;
+    }
+
     @Override
     public void show() {
         boolean tv = a.isTvDevice();
@@ -252,19 +309,9 @@ final class AppDialog extends Dialog {
                 content.addView(item, lp);
                 if (checked || selected == null) selected = item;
             }
-        int marginH = tv ? a.dp(72) : a.dp(32);
-        int dmW = a.getResources().getDisplayMetrics().widthPixels;
-        int liveWinW =
-                a.windowWidth() > 0 && dmW > 0
-                        ? Math.min(a.windowWidth(), dmW)
-                        : Math.max(a.windowWidth(), dmW);
-        int width =
-                Math.min(
-                        a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660)),
-                        Math.max(a.dp(240), liveWinW - marginH));
-        int innerWidth = Math.max(a.dp(200), width - padH * 2);
-
-        LinearLayout footer = a.row();
+        int width = dialogWidth();
+        int innerWidth = Math.max(1, width - padH * 2);
+        LinearLayout footer = tv ? a.row() : new MobileActionRow(a);
         footer.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         boolean compactFooter = spec.buttons.size() >= 3 || !tv;
         for (int code : new int[] {-3, -2, -1})
@@ -286,9 +333,14 @@ final class AppDialog extends Dialog {
                 if (compactFooter) {
                     button.setTextSize(spec.buttons.size() >= 3 ? 13f : 14f);
                     button.setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(6));
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, a.dp(42), 1);
-                    lp.setMargins(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
-                    footer.addView(button, lp);
+                    if (tv) {
+                        LinearLayout.LayoutParams lp =
+                                new LinearLayout.LayoutParams(0, a.dp(42), 1);
+                        lp.setMargins(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+                        footer.addView(button, lp);
+                    } else {
+                        ((MobileActionRow) footer).addAction(button);
+                    }
                 } else {
                     button.setTextSize(14);
                     a.addButton(footer, button);
@@ -337,15 +389,16 @@ final class AppDialog extends Dialog {
                 clip,
                 new LinearLayout.LayoutParams(
                         -1, Math.min(maxHeight, Math.max(a.dp(24), content.getMeasuredHeight()))));
-        content.addOnLayoutChangeListener(
-                (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    int desired = Math.min(maxHeight, Math.max(a.dp(24), b - t));
-                    ViewGroup.LayoutParams clp = clip.getLayoutParams();
-                    if (clp != null && clp.height != desired) {
-                        clp.height = desired;
-                        clip.setLayoutParams(clp);
-                    }
-                });
+        if (tv)
+            content.addOnLayoutChangeListener(
+                    (v, l, t, r, b, ol, ot, orr, ob) -> {
+                        int desired = Math.min(maxHeight, Math.max(a.dp(24), b - t));
+                        ViewGroup.LayoutParams clp = clip.getLayoutParams();
+                        if (clp != null && clp.height != desired) {
+                            clp.height = desired;
+                            clip.setLayoutParams(clp);
+                        }
+                    });
         if (footer.getChildCount() > 0) {
             a.gap(panel, 12);
             panel.addView(footer, new LinearLayout.LayoutParams(-1, -2));
@@ -361,7 +414,7 @@ final class AppDialog extends Dialog {
         }
         dialogPanel = panel;
         dismissing = false;
-        setContentView(panel);
+        setContentView(tv ? panel : mobileViewport(panel, clip, content));
         setOnCancelListener(spec.cancel);
         super.show();
         a.appDialog = this;
@@ -371,6 +424,16 @@ final class AppDialog extends Dialog {
         w.getDecorView().setMinimumWidth(0);
         w.getDecorView().setPadding(0, 0, 0, 0);
         w.setLayout(width, -2);
+        if (!tv) {
+            w.getDecorView()
+                    .getViewTreeObserver()
+                    .addOnGlobalLayoutListener(
+                            () -> {
+                                int target = dialogWidth();
+                                if (isShowing() && w.getAttributes().width != target)
+                                    w.setLayout(target, -2);
+                            });
+        }
         w.setGravity(Gravity.CENTER);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         WindowManager.LayoutParams attrs = w.getAttributes();

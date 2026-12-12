@@ -686,6 +686,7 @@ public final class MainActivity extends Activity {
             android.app.PictureInPictureParams.Builder b =
                     new android.app.PictureInPictureParams.Builder();
             b.setAspectRatio(new android.util.Rational(16, 9));
+            if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canAutoPip());
             return enterPictureInPictureMode(b.build());
         } catch (Throwable ignored) {
             return false;
@@ -4026,6 +4027,11 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
+        if (focus
+                || appDialog != null
+                || (playbackControls != null && playbackControls.dialogOpen)) {
+            syncAutoPip();
+        }
         if (!focus) {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
@@ -4082,8 +4088,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        externalActivityPending = false;
         activeActivity = this;
         foreground = true;
+        syncAutoPip();
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
         if (foldableTabletop != null) foldableTabletop.onResume();
         CspEngine.syncAllPluginActivities(this);
@@ -4114,14 +4122,94 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean externalActivityPending;
+    private Boolean autoPipArmed = Boolean.FALSE;
+
+    // Includes chooser, account login and settings launches; these are not Home gestures.
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        externalActivityPending = true;
+        syncAutoPip();
+        try {
+            super.startActivityForResult(intent, requestCode, options);
+        } catch (RuntimeException failure) {
+            externalActivityPending = false;
+            syncAutoPip();
+            throw failure;
+        }
+    }
+
+    private boolean canAutoPip() {
+        if (Build.VERSION.SDK_INT < 26
+                || current == null
+                || !foreground
+                || isFinishing()
+                || isDestroyed()
+                || isInPictureInPictureMode()) return false;
+        boolean enabled = mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+        if (!enabled) return false;
+        boolean active;
+        try {
+            active = current.player && prepared && player != null && playing && player.isPlaying();
+            if (!active && current.mobileDetail && inlinePlayer != null) {
+                active = inlinePlayer.isActiveForPip();
+            }
+        } catch (IllegalStateException unavailable) {
+            return false;
+        }
+        return MobilePlaybackPolicy.autoPip(
+                Build.VERSION.SDK_INT,
+                enabled,
+                active,
+                privateMode
+                        || switchingPrivacy
+                        || externalActivityPending
+                        || (appDialog != null && appDialog.isShowing())
+                        || (playbackControls != null && playbackControls.dialogOpen)
+                        || playbackLoading != null);
+    }
+
+    void syncAutoPip() {
+        if (Build.VERSION.SDK_INT < 31 || isInPictureInPictureMode()) return;
+        boolean enable = canAutoPip();
+        if (autoPipArmed != null && enable == autoPipArmed) return;
+        try {
+            setPictureInPictureParams(
+                    new android.app.PictureInPictureParams.Builder()
+                            .setAspectRatio(new android.util.Rational(16, 9))
+                            .setAutoEnterEnabled(enable)
+                            .build());
+            autoPipArmed = enable;
+        } catch (IllegalStateException
+                | IllegalArgumentException
+                | UnsupportedOperationException
+                | SecurityException unsupported) {
+            // Unsupported device or PiP disabled by the system. Never override background audio.
+        }
+    }
+
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (playing
-                && current != null
-                && current.player
-                && mobilePrefs().getBoolean(Prefs.AUTO_PIP, true)) {
+        if (Build.VERSION.SDK_INT < 31
+                && MobilePlaybackPolicy.enterOnLeave(Build.VERSION.SDK_INT, canAutoPip()))
             enterAppPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean inPip, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        if (inPip) {
+            TouchPlayerGesture.followSystemBrightness(this);
+            if (current != null && current.mobileDetail && inlinePlayer != null) {
+                inlinePlayer.expandForPip();
+            }
+            if (playerChrome != null) showControls(false);
+        } else {
+            // Manual entry and platform restoration can replace the last published parameters.
+            autoPipArmed = null;
+            syncAutoPip();
         }
     }
 
@@ -4176,6 +4264,7 @@ public final class MainActivity extends Activity {
             CloudSyncDialog.pushOnExit(this);
         }
         foreground = false;
+        syncAutoPip();
         if (windowTracker != null) windowTracker.stop();
         AiAuthManager.notifyActivityBackgrounded();
         if (!isTvDevice()) {

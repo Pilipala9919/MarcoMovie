@@ -39,9 +39,9 @@ import org.json.JSONObject;
  * <p>Architectural boundary:
  *
  * <ul>
- *   <li>Supplies ONLY public metadata charts from stable Douban &amp; Bilibili trending endpoints
+ *   <li>Supplies public metadata charts from Douban &amp; Bilibili trending endpoints
  *       across <b>电影 / 电视剧 / 动漫 / 综艺</b> unrestricted by country or region — requires ZERO
- *       TMDB or IMDb API keys.
+ *       TMDB or IMDb API keys. Studio shelves use only the bundled editorial catalog and optional verified TMDB additions.
  *   <li>Drives BOTH the top Immersive Hero billboard (decoupled from the active CMS source's
  *       default listing) and all dynamic below-hero curated topic sections so recommendations
  *       automatically stay fresh with recent trending releases.
@@ -278,7 +278,8 @@ final class MobileCuratedDiscovery {
                 JSONObject mods = root.optJSONObject("modules");
                 if (mods == null) return;
                 for (ModuleSpec spec : ALL_MODULES) {
-                    if (CACHE.containsKey(spec.id)) continue;
+                    // v1/v2 flatten away producer provenance. Never restore studio rows from them.
+                    if (studioCompanies(spec.id) != null || CACHE.containsKey(spec.id)) continue;
                     JSONArray arr = mods.optJSONArray(spec.id);
                     if (arr == null || arr.length() == 0) continue;
                     List<Cms.Video> items = new ArrayList<>();
@@ -321,6 +322,8 @@ final class MobileCuratedDiscovery {
                 root.put("savedAt", System.currentTimeMillis());
                 JSONObject mods = new JSONObject();
                 for (ModuleSpec spec : ALL_MODULES) {
+                    // TMDB caches the original details separately; revalidate them on every load.
+                    if (studioCompanies(spec.id) != null) continue;
                     CacheEntry entry = CACHE.get(spec.id);
                     if (entry == null || entry.items == null || entry.items.isEmpty()) continue;
                     JSONArray arr = new JSONArray();
@@ -636,7 +639,101 @@ final class MobileCuratedDiscovery {
         }
     }
 
-    static List<Cms.Video> fetchModuleSync(ModuleSpec spec, boolean forceRefresh) {
+    // Company IDs are a conservative subset of iOS CuratedDiscoveryService's
+    // tmdbCompanyFilterForFranchiseModule. Never infer studio from a title, distributor or tag.
+    static String studioCompanies(String id) {
+        if (ID_MARVEL.equals(id)) return "420";
+        if (ID_DISNEY.equals(id))
+            return "3"; // Pixar; Disney Animation remains in the editorial catalog.
+        if (ID_DC.equals(id)) return "9993|128064|429";
+        return null;
+    }
+
+    static boolean verifiedStudioFilm(String id, int expectedId, JSONObject detail) {
+        String companies = studioCompanies(id);
+        if (companies == null
+                || expectedId <= 0
+                || detail == null
+                || !Integer.toString(expectedId).equals(detail.optString("id"))
+                || detail.optBoolean("adult", false)
+                || !"movie".equals(detail.optString("media_type", "movie"))
+                || detail.isNull("title")
+                || detail.optString("title").trim().isEmpty()) return false;
+        JSONArray producers = detail.optJSONArray("production_companies");
+        if (producers == null) return false;
+        List<String> allowed = Arrays.asList(companies.split("[|]"));
+        for (int i = 0; i < producers.length(); i++) {
+            JSONObject company = producers.optJSONObject(i);
+            if (company != null && allowed.contains(company.optString("id"))) return true;
+        }
+        return false;
+    }
+
+    private static List<Cms.Video> studioShelf(
+            MainActivity a, int ticket, ModuleSpec spec, CacheEntry hit) {
+        List<Cms.Video> previous = hit != null ? hit.items : spec.seedItems;
+        if (!TmdbService.isAllowedForArtwork(a)) return previous;
+        List<Cms.Video> found = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        try {
+            // with_companies is only a shortlist, not the final gate (a mirror could ignore it).
+            JSONObject list =
+                    TmdbService.studioJson(
+                            a,
+                            "/discover/movie?language=zh-CN&include_adult=false&sort_by=popularity.desc&with_companies="
+                                    + studioCompanies(spec.id).replace("|", "%7C"));
+            JSONArray results = list == null ? null : list.optJSONArray("results");
+            if (results == null) return previous;
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4500);
+            for (int i = 0; i < Math.min(results.length(), 4); i++) {
+                if (Thread.currentThread().isInterrupted()
+                        || a.isFinishing()
+                        || a.generation != ticket
+                        || System.nanoTime() >= until) break;
+                JSONObject candidate = results.optJSONObject(i);
+                if (candidate == null
+                        || candidate.optBoolean("adult", false)
+                        || !"movie".equals(candidate.optString("media_type", "movie"))) continue;
+                int filmId = candidate.optInt("id", 0);
+                if (filmId <= 0) continue;
+                JSONObject detail =
+                        TmdbService.studioJson(a, "/movie/" + filmId + "?language=zh-CN");
+                if (!verifiedStudioFilm(spec.id, filmId, detail)) continue;
+                String date = detail.optString("release_date", "");
+                if (!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) continue;
+                String title = detail.optString("title").trim();
+                if (!seen.add(title + "|" + date.substring(0, 4))) continue;
+                Cms.Video v =
+                        seed(
+                                "curated:" + spec.id + ":tmdb:movie:" + filmId,
+                                title,
+                                date.substring(0, 4),
+                                "",
+                                spec.badgeText,
+                                "",
+                                CAT_MOVIE);
+                v.poster = TmdbService.imageUrl(a, detail.optString("poster_path", ""), "w500");
+                v.description = detail.optString("overview", "");
+                found.add(v);
+            }
+        } catch (Exception ignored) {
+            return previous;
+        }
+        if (found.isEmpty()
+                || a.generation != ticket
+                || a.privateMode
+                || Thread.currentThread().isInterrupted()) return previous;
+        // Only the bundled, hand-picked studio catalog is trusted offline. Never pad from charts.
+        for (Cms.Video seed : spec.seedItems) {
+            if (seen.add(seed.title + "|" + seed.year)) found.add(seed);
+        }
+        List<Cms.Video> safe = Collections.unmodifiableList(found);
+        CACHE.put(spec.id, new CacheEntry(System.currentTimeMillis(), safe));
+        return safe;
+    }
+
+    static List<Cms.Video> fetchModuleSync(
+            MainActivity a, int ticket, ModuleSpec spec, boolean forceRefresh) {
         if (spec == null) return Collections.emptyList();
         CacheEntry hit = CACHE.get(spec.id);
         if (!forceRefresh
@@ -645,6 +742,7 @@ final class MobileCuratedDiscovery {
                 && (System.currentTimeMillis() - hit.fetchedAtMs) < CACHE_TTL_MS) {
             return hit.items;
         }
+        if (studioCompanies(spec.id) != null) return studioShelf(a, ticket, spec, hit);
         if (spec.endpoints.isEmpty()) {
             return spec.seedItems;
         }
@@ -737,7 +835,7 @@ final class MobileCuratedDiscovery {
                                 if (a.isFinishing() || ticket != a.generation) return;
                                 CacheEntry before = CACHE.get(spec.id);
                                 long beforeTs = before == null ? -1L : before.fetchedAtMs;
-                                List<Cms.Video> items = fetchModuleSync(spec, false);
+                                List<Cms.Video> items = fetchModuleSync(a, ticket, spec, false);
                                 CacheEntry after = CACHE.get(spec.id);
                                 boolean refreshed =
                                         after != null
@@ -784,6 +882,7 @@ final class MobileCuratedDiscovery {
      * new_search_subjects} JSON payloads into {@link Cms.Video} metadata items.
      */
     static List<Cms.Video> parseDoubanDiscoveryJson(String jsonText, String moduleId) {
+        if (studioCompanies(moduleId) != null) return Collections.emptyList();
         if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
         try {
             JSONObject root = new JSONObject(jsonText);
@@ -935,6 +1034,7 @@ final class MobileCuratedDiscovery {
 
     /** Pure-JVM parser for Bilibili PGC public ranking API (番剧 / 国创近期热榜). */
     static List<Cms.Video> parseBilibiliPgcRankJson(String jsonText, String moduleId) {
+        if (studioCompanies(moduleId) != null) return Collections.emptyList();
         if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
         try {
             JSONObject root = new JSONObject(jsonText);
@@ -1078,19 +1178,6 @@ final class MobileCuratedDiscovery {
                         + collection
                         + "/items?start=0&count=16",
                 referer,
-                SRC_DOUBAN,
-                categoryTag);
-    }
-
-    private static Endpoint doubanSearchRecent(
-            String encodedTag, String range, String categoryTag) {
-        return new Endpoint(
-                "https://movie.douban.com/j/new_search_subjects?sort=R&range="
-                        + range
-                        + "&tags="
-                        + encodedTag
-                        + "&start=0&limit=16",
-                "https://movie.douban.com/",
                 SRC_DOUBAN,
                 categoryTag);
     }
@@ -1518,20 +1605,13 @@ final class MobileCuratedDiscovery {
                                                 CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_DISNEY,
-                                "迪士尼 · 奇幻动画",
-                                "近期热门奇幻动画与合家欢精选",
+                                "迪士尼 · 皮克斯",
+                                "迪士尼动画与皮克斯出品精选",
                                 "Disney",
                                 MobileIcons.IC_SPARKLE,
                                 0xFF1D6BFF,
                                 CAT_ANIME,
-                                Arrays.asList(
-                                        doubanSearchRecent(
-                                                "%E8%BF%AA%E5%A3%AB%E5%B0%BC", "6,10", CAT_MOVIE),
-                                        douban(
-                                                "tv_animation",
-                                                "https://m.douban.com/tv/animation",
-                                                CAT_ANIME),
-                                        bilibiliRank(1)),
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
                                         seed(
                                                 "curated:ds:1",
@@ -1583,22 +1663,13 @@ final class MobileCuratedDiscovery {
                                                 CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_MARVEL,
-                                "漫威 · 热门科幻",
-                                "漫威新作与近期高能科幻动作榜",
+                                "漫威宇宙",
+                                "漫威出品精选",
                                 "MARVEL",
                                 MobileIcons.IC_STAR,
                                 0xFFE62429,
                                 CAT_MOVIE,
-                                Arrays.asList(
-                                        doubanSearchRecent("%E6%BC%AB%E5%A8%81", "5,10", CAT_MOVIE),
-                                        douban(
-                                                "movie_showing",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE),
-                                        douban(
-                                                "movie_hot_gaia",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE)),
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
                                         seed(
                                                 "curated:mv:1",
@@ -1650,22 +1721,13 @@ final class MobileCuratedDiscovery {
                                                 CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_DC,
-                                "DC · 暗黑悬疑",
-                                "DC 宇宙与近期热门悬疑剧影",
+                                "DC 宇宙",
+                                "DC 出品精选",
                                 "DC",
                                 MobileIcons.IC_PLAY,
                                 0xFF0476F2,
                                 CAT_MOVIE,
-                                Arrays.asList(
-                                        doubanSearchRecent("DC", "5,10", CAT_MOVIE),
-                                        douban(
-                                                "tv_global_best_weekly",
-                                                "https://m.douban.com/tv/",
-                                                CAT_DRAMA),
-                                        douban(
-                                                "movie_weekly_best",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE)),
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
                                         seed(
                                                 "curated:dc:1",
@@ -1698,22 +1760,6 @@ final class MobileCuratedDiscovery {
                                                 "美国",
                                                 "豆瓣 8.7",
                                                 "华金·菲尼克斯",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:5",
-                                                "守望者",
-                                                "2009",
-                                                "美国",
-                                                "豆瓣 8.6",
-                                                "杰基·厄尔·哈利",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:6",
-                                                "V字仇杀队",
-                                                "2005",
-                                                "美国",
-                                                "豆瓣 8.9",
-                                                "娜塔莉·波特曼",
                                                 CAT_MOVIE)))));
     }
 }

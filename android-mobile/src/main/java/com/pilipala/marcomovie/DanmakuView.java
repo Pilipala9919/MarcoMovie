@@ -45,6 +45,7 @@ class DanmakuView extends View implements AutoCloseable {
     static final long PAUSED_REDRAW_DELAY_MS = 250L;
 
     final Clock clock;
+    private final DanmuInk ink = new DanmuInk(LayoutEngine.MAX_ACTIVE_SLOTS);
     final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -177,6 +178,7 @@ class DanmakuView extends View implements AutoCloseable {
         if (config == null) return;
         boolean offsetChanged = timeOffsetMs != config.timeOffsetMs;
         tvMode = config.tvProfile;
+        ink.configure(config.colors);
         opacity = config.opacity;
         area = config.displayArea;
         textSize = config.fontSizeSp;
@@ -721,9 +723,17 @@ class DanmakuView extends View implements AutoCloseable {
             if (!slot.active || slot.text == null) continue;
             activeDrawn++;
             canvas.drawText(slot.text, slot.x, slot.y, strokePaint);
-            paint.setColor(0xff000000 | (slot.rgbColor & 0xffffff));
-            paint.setAlpha(alpha);
-            canvas.drawText(slot.text, slot.x, slot.y, paint);
+            ink.draw(
+                    canvas,
+                    paint,
+                    i,
+                    slot.colorOrdinal,
+                    slot.text,
+                    slot.x,
+                    slot.y,
+                    slot.widthPx,
+                    slot.rgbColor,
+                    alpha);
         }
 
         scheduleNextFrame(playing, activeDrawn == 0 && frameItems.isEmpty());

@@ -180,21 +180,13 @@ final class PersonalNetdiskBrowser {
         content.addView(tipTv, tipLp);
         a.gap(content, 16);
 
-        LinearLayout btnRow = a.row();
-        btnRow.setGravity(Gravity.CENTER);
-
+        MobileActionRow btnRow = new MobileActionRow(a);
         final TextView openAppBtn = buildPillBtn(a, "打开网盘 App", true);
-        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-        openLp.rightMargin = a.dp(8);
-        btnRow.addView(openAppBtn, openLp);
-
         final TextView checkBtn = buildPillBtn(a, "检查登录状态", false);
-        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-        checkLp.rightMargin = a.dp(8);
-        btnRow.addView(checkBtn, checkLp);
-
         final TextView refreshBtn = buildPillBtn(a, "刷新二维码", false);
-        btnRow.addView(refreshBtn, new LinearLayout.LayoutParams(0, a.dp(40), 1f));
+        btnRow.addAction(openAppBtn);
+        btnRow.addAction(checkBtn);
+        btnRow.addAction(refreshBtn);
         content.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
 
         final MobileBottomSheet.SheetHandle[] handleBox = new MobileBottomSheet.SheetHandle[1];
@@ -350,7 +342,13 @@ final class PersonalNetdiskBrowser {
         openAppBtn.setOnClickListener(
                 v -> {
                     NetdiskAuthService.QrSession sess = sessionRef.get();
-                    if (sess == null) return;
+                    if (sess == null || closed.get() || a.isFinishing()) return;
+                    if (NetdiskStore.DRIVE_QUARK.equals(provider)) {
+                        if (!QuarkAppHandoff.open(sess, a::startActivity)) {
+                            a.toast("无法拉起夸克授权，请用另一台设备扫码，或截图后在夸克扫一扫中选择相册");
+                        }
+                        return;
+                    }
                     if (extended) {
                         DriveAppHandoff.open(a, provider, sess.qrUrl);
                         return;
@@ -571,16 +569,11 @@ final class PersonalNetdiskBrowser {
         rebuild[0].run();
         a.gap(box, 6);
 
-        LinearLayout footer = a.row();
-        footer.setGravity(Gravity.CENTER_VERTICAL);
+        MobileActionRow footer = new MobileActionRow(a);
         TextView resetBtn = buildPillBtn(a, "恢复默认", false);
-        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
-        resetLp.rightMargin = a.dp(8);
-        footer.addView(resetBtn, resetLp);
-
         TextView saveBtn = buildPillBtn(a, "保存盘序", true);
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, a.dp(42), 1.4f);
-        footer.addView(saveBtn, saveLp);
+        footer.addAction(resetBtn);
+        footer.addAction(saveBtn);
         box.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final MobileBottomSheet.SheetHandle handle =

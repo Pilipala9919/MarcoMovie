@@ -39,6 +39,7 @@ public final class SystemPlayer extends MoviePlayer {
     private CueListener cueListener;
     private boolean prepared, focusHeld;
     private volatile boolean released;
+    private int bufferedPercent;
     private volatile long prepareStarted;
     private volatile long firstFrameMs = -1L;
     private volatile Surface currentSurface;
@@ -85,6 +86,10 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     nativePlayer = new MediaPlayer();
+                    nativePlayer.setOnBufferingUpdateListener(
+                            (player, percent) -> {
+                                if (!released && player == nativePlayer) bufferedPercent = percent;
+                            });
                     nativePlayer.setOnSeekCompleteListener(
                             player -> {
                                 if (!released && prepared) {
@@ -352,6 +357,7 @@ public final class SystemPlayer extends MoviePlayer {
                     firstFrameRenderedOnCurrentSurface = false;
                     hasVideoTrack = null;
                     prepareStarted = android.os.SystemClock.elapsedRealtime();
+                    bufferedPercent = 0;
                     nativePlayer.prepareAsync();
                     return null;
                 });
@@ -389,6 +395,7 @@ public final class SystemPlayer extends MoviePlayer {
     public void seekTo(int position) {
         onMain(
                 () -> {
+                    bufferedPercent = 0;
                     check();
                     if (prepared) {
                         int clamped = Math.max(0, position);
@@ -404,6 +411,15 @@ public final class SystemPlayer extends MoviePlayer {
     @Override
     public boolean isPlaying() {
         return onMain(() -> !released && prepared && nativePlayer.isPlaying());
+    }
+
+    @Override
+    public int getBufferedPosition() {
+        return onMain(
+                () ->
+                        released || !prepared || bufferedPercent <= 0
+                                ? 0
+                                : HudBuffer.percent(nativePlayer.getDuration(), bufferedPercent));
     }
 
     @Override

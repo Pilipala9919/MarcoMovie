@@ -732,10 +732,61 @@ public final class MobileIos077ParityChecks {
             NetdiskAuthService.QrSession sess = auth.startQrSession(NetdiskStore.DRIVE_QUARK);
             check("qr_tok_001".equals(sess.token), "Quark QR token");
             check(
-                    !NetdiskAuthService.buildSameDeviceDeepLinks(
+                    NetdiskAuthService.buildSameDeviceDeepLinks(
                                     NetdiskStore.DRIVE_QUARK, sess.qrUrl)
                             .isEmpty(),
-                    "Quark same-device deep link");
+                    "No generic browser or implicit Quark handoff");
+            List<android.content.Intent> attempts = new ArrayList<>();
+            check(
+                    !QuarkAppHandoff.open(sess, attempts::add) && attempts.isEmpty(),
+                    "Mock HTTP target rejected");
+            String raw = "mock+/= &";
+            String qr = NetdiskAuthService.quarkQrUrl("https://su.quark.cn", raw);
+            NetdiskAuthService.QrSession realShape =
+                    new NetdiskAuthService.QrSession("quark", qr, raw, "");
+            check(
+                    QuarkAppHandoff.open(realShape, attempts::add) && attempts.size() == 1,
+                    "One app intent");
+            android.content.Intent attempt = attempts.get(0);
+            check(
+                    "com.quark.browser".equals(attempt.getPackage())
+                            && android.content.Intent.ACTION_VIEW.equals(attempt.getAction())
+                            && attempt.getDataString().startsWith("qklink://www.uc.cn/")
+                            && attempt.getDataString()
+                                    .endsWith(
+                                            "&action=open_url&url="
+                                                    + NetdiskAuthService.urlEncode(qr)),
+                    "Only Quark receives the active, encoded login URL");
+            check(
+                    !QuarkAppHandoff.open(
+                                    realShape,
+                                    intent -> {
+                                        attempts.add(intent);
+                                        throw new android.content.ActivityNotFoundException();
+                                    })
+                            && attempts.size() == 2,
+                    "Missing native handler leaves QR, no web fallback");
+            check(
+                    !QuarkAppHandoff.open(
+                                    realShape,
+                                    intent -> {
+                                        attempts.add(intent);
+                                        throw new SecurityException();
+                                    })
+                            && attempts.size() == 3,
+                    "Denied native handler leaves QR");
+            for (String bad :
+                    Arrays.asList(
+                            qr + "&next=x",
+                            qr.replace("su.quark.cn", "su.quark.cn.invalid"),
+                            qr.replace("mock", "old"))) {
+                check(
+                        !QuarkAppHandoff.open(
+                                        new NetdiskAuthService.QrSession("quark", bad, raw, ""),
+                                        attempts::add)
+                                && attempts.size() == 3,
+                        "Foreign or stale QR rejected");
+            }
             NetdiskAuthService.PollResult p1 = auth.pollQrSession(sess);
             check(NetdiskAuthService.STATE_WAITING.equals(p1.state), "First poll waits");
             NetdiskAuthService.PollResult p2 = auth.pollQrSession(sess);

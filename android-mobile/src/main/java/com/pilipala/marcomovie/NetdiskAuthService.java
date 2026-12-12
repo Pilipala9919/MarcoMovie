@@ -138,13 +138,8 @@ final class NetdiskAuthService {
             encoded = URLEncoder.encode(qrUrl == null ? "" : qrUrl, "UTF-8");
         } catch (Exception ignored) {
         }
-        if (NetdiskStore.DRIVE_QUARK.equals(key)) {
-            if (!encoded.isEmpty()) {
-                links.add("qklink://open?url=" + encoded);
-            }
-            links.add("qklink://");
-            links.add("qkcloudlink://");
-        } else if (NetdiskStore.DRIVE_UC.equals(key)) {
+        // Quark requires a package-scoped, session-bound handoff (QuarkAppHandoff).
+        if (NetdiskStore.DRIVE_UC.equals(key)) {
             if (!encoded.isEmpty()) {
                 links.add("uclink://open?url=" + encoded);
             }
@@ -227,12 +222,15 @@ final class NetdiskAuthService {
         JSONObject members = data != null ? data.optJSONObject("members") : null;
         String token = members != null ? members.optString("token", "").trim() : "";
         if (token.isEmpty()) throw new IOException("夸克二维码 token 为空");
-        String qrUrl =
-                endpoints.quarkSuBase
-                        + "/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token="
-                        + urlEncode(token)
-                        + "&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400";
+        String qrUrl = quarkQrUrl(endpoints.quarkSuBase, token);
         return new QrSession(NetdiskStore.DRIVE_QUARK, qrUrl, token, "");
+    }
+
+    static String quarkQrUrl(String base, String token) {
+        return base
+                + "/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token="
+                + urlEncode(token)
+                + "&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400";
     }
 
     private PollResult pollQuark(QrSession session) throws IOException {

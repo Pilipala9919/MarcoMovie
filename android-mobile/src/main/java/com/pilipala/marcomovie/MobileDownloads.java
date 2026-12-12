@@ -12,6 +12,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +31,9 @@ final class MobileDownloads {
     private final Map<String, Row> rows = new HashMap<>();
     private final int ticket;
     private String signature = "";
+    private final HashSet<String> expanded = new HashSet<>();
+    private Map<String, WatchHistory.Entry> bookmarks = new HashMap<>();
+    private long historyRevision;
 
     private static final class Row {
         TextView status;
@@ -80,13 +84,13 @@ final class MobileDownloads {
 
     private void update() {
         List<DownloadManager.Task> tasks = manager.snapshot();
-        if (!signature(tasks).equals(signature)) {
+        if (historyRevision != WatchHistory.revision() || !signature(tasks).equals(signature)) {
             rebuild();
             return;
         }
         for (DownloadManager.Task t : tasks) {
             Row row = rows.get(t.id);
-            if (row != null) bind(row, t);
+            if (row != null && t.state == DownloadManager.RUNNING) bind(row, t);
         }
     }
 
@@ -104,6 +108,11 @@ final class MobileDownloads {
         rows.clear();
         List<DownloadManager.Task> tasks = manager.snapshot();
         signature = signature(tasks);
+        historyRevision = WatchHistory.revision();
+        bookmarks =
+                a.privateMode || tasks.isEmpty()
+                        ? new HashMap<>()
+                        : OfflineSeries.bookmarks(tasks, a.watchHistory());
         if (tasks.isEmpty()) {
             LinearLayout box = a.vertical();
             box.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -138,14 +147,82 @@ final class MobileDownloads {
             holder.addView(toolbar(tasks, p), new LinearLayout.LayoutParams(-1, -2));
             a.gap(holder, 10);
             for (int i = tasks.size() - 1; i >= 0; i--) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                lp.bottomMargin = a.dp(9);
-                holder.addView(item(tasks.get(i), p), lp);
+                DownloadManager.Task task = tasks.get(i);
+                if (task.state != DownloadManager.DONE) addRow(item(task, p));
+            }
+            for (List<DownloadManager.Task> group : OfflineSeries.groups(tasks)) {
+                if (group.size() == 1) {
+                    addRow(item(group.get(0), p));
+                    continue;
+                }
+                String key = OfflineSeries.id(group.get(0));
+                addRow(seriesHeader(group, key, p));
+                if (expanded.contains(key))
+                    for (DownloadManager.Task task : group) addRow(item(task, p));
             }
             TextView where = a.text("保存位置：" + manager.folderPath(), 11.5f, p.textTertiary);
             where.setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(12));
             holder.addView(where, new LinearLayout.LayoutParams(-1, -2));
         }
+    }
+
+    private void addRow(View view) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = a.dp(9);
+        holder.addView(view, lp);
+    }
+
+    private View seriesHeader(List<DownloadManager.Task> group, String key, MobileTheme.Palette p) {
+        DownloadManager.Task first = group.get(0);
+        LinearLayout row = a.row();
+        row.setTag("download-series:" + key);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(11), a.dp(12), a.dp(12), a.dp(12));
+        row.setBackground(MobileTheme.cardBg(a, 16));
+        LinearLayout info = a.vertical();
+        TextView title = a.text(first.title, 14.5f, p.textPrimary);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(title);
+        TextView detail =
+                a.text(
+                        "已缓存 "
+                                + group.size()
+                                + " 集"
+                                + (first.line.isEmpty() ? "" : " · " + first.line),
+                        12f,
+                        p.textSecondary);
+        detail.setSingleLine(true);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(detail);
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView toggle = a.text(expanded.contains(key) ? "收起" : "选集", 13, p.accent);
+        toggle.setPadding(a.dp(8), 0, a.dp(10), 0);
+        row.addView(toggle);
+        row.setOnClickListener(
+                v -> {
+                    if (!expanded.add(key)) expanded.remove(key);
+                    rebuild();
+                });
+        LinearLayout start =
+                pillButton(
+                        MobileIcons.IC_PLAY,
+                        "正序播放",
+                        p.accentOnFill,
+                        MobileTheme.accentPillBg(a, 999));
+        start.setOnClickListener(
+                v -> {
+                    for (DownloadManager.Task task : group) {
+                        if (!task.path.isEmpty() && new File(task.path).isFile()) {
+                            play(a, task);
+                            return;
+                        }
+                    }
+                    a.toast("下载文件不存在，可能已被删除");
+                });
+        row.addView(start, new LinearLayout.LayoutParams(-2, -2));
+        return row;
     }
 
     private View toolbar(List<DownloadManager.Task> tasks, MobileTheme.Palette p) {
@@ -323,7 +400,7 @@ final class MobileDownloads {
         int state = t.state;
         String statusText = t.status();
         if (state == DownloadManager.DONE && !a.privateMode) {
-            WatchHistory.Entry saved = findSavedDownloadBookmark(a, t);
+            WatchHistory.Entry saved = bookmarks.get(t.id);
             if (saved != null) {
                 String epName = t.episode == null ? "" : t.episode.trim();
                 String savedEp = saved.episode == null ? "" : saved.episode.trim();
@@ -333,7 +410,9 @@ final class MobileDownloads {
                         statusText = statusText + " · 已看完";
                     } else if (saved.position > 0) {
                         statusText =
-                                statusText + " · 已看 " + PlaybackController.formatTime(saved.position);
+                                statusText
+                                        + " · 已看 "
+                                        + PlaybackController.formatTime(saved.position);
                     }
                 }
             }
@@ -399,65 +478,17 @@ final class MobileDownloads {
 
     /** Stable bookmark video id for offline downloaded items so WatchHistory &amp; resume work. */
     static String downloadBookmarkId(DownloadManager.Task t) {
-        if (t == null) return "";
-        String cleanTitle = t.title == null ? "" : t.title.trim();
-        if (!cleanTitle.isEmpty()) {
-            String hash = WatchHistory.sha256Hex(cleanTitle);
-            return "dl:" + (hash.length() > 16 ? hash.substring(0, 16) : hash);
-        }
-        return t.id == null || t.id.isEmpty() ? "" : ("dl:" + t.id);
-    }
-
-    static WatchHistory.Entry findSavedDownloadBookmark(MainActivity a, DownloadManager.Task t) {
-        if (a == null || t == null) return null;
-        String targetId = downloadBookmarkId(t);
-        if (targetId.isEmpty()) return null;
-        for (WatchHistory.Entry entry : a.watchHistory()) {
-            if (entry != null
-                    && DOWNLOAD_SITE_KEY.equals(entry.site)
-                    && (targetId.equals(entry.id)
-                            || ("dl:" + t.id).equals(entry.id)
-                            || (t.title != null
-                                    && !t.title.trim().isEmpty()
-                                    && t.title.trim().equals(entry.title)))) {
-                return entry;
-            }
-        }
-        return null;
+        return OfflineSeries.id(t);
     }
 
     static DownloadManager.Task findTaskForHistoryEntry(
             List<DownloadManager.Task> tasks, WatchHistory.Entry e) {
-        if (tasks == null || tasks.isEmpty() || e == null) return null;
-        String targetId = e.id == null ? "" : e.id.trim();
-        String targetTitle = e.title == null ? "" : e.title.trim();
-        String targetEp = e.episode == null ? "" : e.episode.trim();
-        DownloadManager.Task titleFallback = null;
-        for (DownloadManager.Task t : tasks) {
-            if (t == null || t.state != DownloadManager.DONE || t.path == null || t.path.isEmpty())
-                continue;
-            String bkId = downloadBookmarkId(t);
-            boolean idMatches =
-                    (!targetId.isEmpty()
-                            && (targetId.equals(bkId) || targetId.equals("dl:" + t.id)));
-            boolean titleMatches =
-                    !targetTitle.isEmpty()
-                            && t.title != null
-                            && targetTitle.equals(t.title.trim());
-            if (!idMatches && !titleMatches) continue;
-            String tEp = t.episode == null ? "" : t.episode.trim();
-            if (!targetEp.isEmpty() && targetEp.equalsIgnoreCase(tEp)) {
-                return t;
-            }
-            if (titleFallback == null) titleFallback = t;
-        }
-        return titleFallback;
+        return OfflineSeries.resolve(tasks, e);
     }
 
     private static Cms.Episode buildDownloadEpisode(DownloadManager.Task t, File file) {
         Cms.Episode episode = new Cms.Episode();
-        episode.name =
-                (t.episode == null || t.episode.trim().isEmpty()) ? "正片" : t.episode.trim();
+        episode.name = (t.episode == null || t.episode.trim().isEmpty()) ? "正片" : t.episode.trim();
         episode.url = Uri.fromFile(file).toString();
         try {
             episode.media.put("_downloadTaskId", t.id == null ? "" : t.id);
@@ -494,25 +525,8 @@ final class MobileDownloads {
         localLine.rawName = "本地下载";
         Cms.Episode targetEpisode = null;
 
-        List<DownloadManager.Task> siblings = new ArrayList<>();
-        try {
-            for (DownloadManager.Task cand : DownloadManager.get(a).snapshot()) {
-                if (cand == null
-                        || cand.state != DownloadManager.DONE
-                        || cand.path == null
-                        || cand.path.isEmpty()) continue;
-                if (bookmarkId.equals(downloadBookmarkId(cand))) {
-                    File cf = new File(cand.path);
-                    if (cf.isFile()) siblings.add(cand);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (siblings.isEmpty()) {
-            siblings.add(t);
-        }
-        // Reverse snapshot (newest-first) into chronological episode order.
-        java.util.Collections.reverse(siblings);
+        List<DownloadManager.Task> snapshot = DownloadManager.get(a).snapshot();
+        List<DownloadManager.Task> siblings = OfflineSeries.queue(snapshot, t);
         for (DownloadManager.Task sib : siblings) {
             File sf = new File(sib.path);
             if (!sf.isFile()) continue;
@@ -533,21 +547,11 @@ final class MobileDownloads {
         video.poster = t.poster == null ? "" : t.poster;
         video.lines.add(localLine);
 
-        int resumePos = 0;
-        if (explicitResumeMs >= 0) {
-            resumePos = explicitResumeMs;
-        } else {
-            WatchHistory.Entry saved = findSavedDownloadBookmark(a, t);
-            if (saved != null) {
-                int epIdx = localLine.episodes.indexOf(targetEpisode);
-                boolean epMatches =
-                        saved.episode != null
-                                && !saved.episode.trim().isEmpty()
-                                && saved.episode.trim().equalsIgnoreCase(targetEpisode.name);
-                if (epMatches || (localLine.episodes.size() == 1 && epIdx == 0)) {
-                    resumePos = saved.resume();
-                }
-            }
+        int resumePos = Math.max(0, explicitResumeMs);
+        if (explicitResumeMs < 0 && !a.privateMode) {
+            WatchHistory.Entry saved =
+                    OfflineSeries.bookmarks(snapshot, a.watchHistory()).get(t.id);
+            if (saved != null) resumePos = saved.resume();
         }
 
         a.activeLine = localLine;

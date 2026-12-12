@@ -381,12 +381,20 @@ public final class SearchCoordinator implements AutoCloseable {
         }
 
         // Lane 1: Host-controlled HTTP / Emby / Alist sources (never starved by wedged spiders).
-        while (!closed && !oomAborted && nextHttpJob < jobs.size()) {
-            int maxHttp =
-                    maxConcurrency > 0
-                            ? Math.max(0, maxConcurrency - (inFlightHttp + inFlightPlugin))
-                            : Math.max(0, HTTP_CONCURRENCY - inFlightHttp);
-            if (maxHttp <= 0) break;
+        // Never charge queued HTTP tasks against the plugin lane. On smaller budgets
+        // keep one slot for a ready plugin, not an unbounded share of the HTTP pool.
+        int httpLimit = HTTP_CONCURRENCY;
+        if (maxConcurrency > 0) {
+            boolean reservePlugin =
+                    maxConcurrency > 1
+                            && maxConcurrency <= HTTP_CONCURRENCY
+                            && inFlightPlugin == 0
+                            && computeFreePluginWorkers() > 0
+                            && hasPendingPluginJob();
+            httpLimit =
+                    Math.min(httpLimit, maxConcurrency - inFlightPlugin - (reservePlugin ? 1 : 0));
+        }
+        while (!closed && !oomAborted && nextHttpJob < jobs.size() && inFlightHttp < httpLimit) {
             Job job = jobs.get(nextHttpJob++);
             if (!usesHttpPool(job.site) || job.done.get()) continue;
             if (isSiteWedged(job.site.key)) {

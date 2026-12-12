@@ -1163,6 +1163,7 @@ final class PlaybackController {
         a.playbackLoadingFocus = showOverlay ? a.getCurrentFocus() : null;
         if (a.markerHost != null) a.markerHost.abort();
         a.playbackLoading = new PlaybackLoading(a);
+        a.syncAutoPip();
         if (showOverlay) {
             a.root.addView(a.playbackLoading, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -1178,6 +1179,7 @@ final class PlaybackController {
             if (a.playbackLoading.getParent() instanceof ViewGroup)
                 ((ViewGroup) a.playbackLoading.getParent()).removeView(a.playbackLoading);
             a.playbackLoading = null;
+            a.syncAutoPip();
             if (a.playerChrome != null) a.playerChrome.update();
             if (a.playbackLoadingFocus != null && UiCompat.isAttached(a.playbackLoadingFocus))
                 a.playbackLoadingFocus.requestFocus();
@@ -1387,6 +1389,7 @@ final class PlaybackController {
         BlurayIsoProxy.releaseInactiveLeases(a, incomingBlurayLeaseId);
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         if (a.playerChrome != null) {
             a.playerChrome.switchEpisode(episode, line);
         }
@@ -1740,6 +1743,7 @@ final class PlaybackController {
             a.player = null;
             a.prepared = false;
             a.playing = false;
+            a.syncAutoPip();
         }
         boolean handedOff = false;
         try {
@@ -2050,7 +2054,7 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key));
+        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key), s);
         final int[] lastCutoutTopPx = new int[1];
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
@@ -2236,6 +2240,7 @@ final class PlaybackController {
         }
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         a.resumeAt = Math.max(0, resumePosMs);
         VideoOutput.setWindowHdrMode(a, false);
         a.playerChrome.setHdrSurfaceActive(false);
@@ -2834,6 +2839,7 @@ final class PlaybackController {
                     }
                     savePlaybackHistory(a, true);
                     a.playing = false;
+                    a.syncAutoPip();
                     stopEmbySession(a);
                     a.playStatus.setText("播放结束");
                     controls.completed();
@@ -3013,6 +3019,7 @@ final class PlaybackController {
                     stopEmbySession(a);
                     a.prepared = false;
                     a.playing = false;
+                    a.syncAutoPip();
                     if (a.playerChrome != null) a.playerChrome.setLoading(false);
                     a.playStatus.setText(
                             mp.getFailureMessage(what)
@@ -3228,6 +3235,7 @@ final class PlaybackController {
                 || sessionId != a.fullscreenPlaybackSession
                 || a.player == null
                 || !a.prepared) return;
+        a.syncAutoPip();
         updateInMemoryBookmark(a);
         savePlaybackHistory(a, false);
         try {
@@ -3298,6 +3306,7 @@ final class PlaybackController {
                                 ? "正在播放 · 确认暂停 · 上下键显示工具条"
                                 : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
             }
+            a.syncAutoPip();
             if (a.playerChrome != null) a.playerChrome.update();
             if (a.foldableTabletop != null) a.foldableTabletop.syncDynamicStates();
             if (a.embyReporter != null)
@@ -4511,6 +4520,7 @@ final class PlaybackController {
             a.hideLockButton = null;
         }
         a.playerLocked = false;
+        if (a.touchPlayerGesture != null) TouchPlayerGesture.followSystemBrightness(a);
         a.touchPlayerGesture = null;
         if (a.foldableTabletop != null) {
             a.foldableTabletop.detach();
@@ -4529,6 +4539,7 @@ final class PlaybackController {
         a.playbackControls = null;
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         if (a.player != null) {
             try {
                 a.player.release();

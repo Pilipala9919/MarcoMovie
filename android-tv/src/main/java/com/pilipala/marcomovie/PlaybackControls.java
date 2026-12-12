@@ -411,6 +411,7 @@ final class PlaybackControls {
     }
 
     void resetEpisodeTransientState() {
+        if (timeline != null) timeline.setSecondaryProgress(0);
         cancelPendingSkipTap();
         resetMarkers();
         outroSkipCancelledForEpisode = false;
@@ -552,6 +553,7 @@ final class PlaybackControls {
         lastSeekTimeMs = android.os.SystemClock.uptimeMillis();
         lastSeekTargetMs = Math.max(0, targetMs);
         PlaybackController.notifyPendingHistoryMigrationSeek(a, lastSeekTargetMs);
+        timeline.setSecondaryProgress(0);
         timeline.setProgress(lastSeekTargetMs);
         onDanmuSeekSettled(lastSeekTargetMs);
     }
@@ -7597,6 +7599,21 @@ final class PlaybackControls {
     }
 
     private void syncTimelineView(int position, int duration) {
+        boolean unavailable =
+                duration <= 0
+                        || a.player == null
+                        || !a.prepared
+                        || a.isLive()
+                        || a.isCast()
+                        || isUserSeeking()
+                        || a.player.isSeekInFlight()
+                        || (seekFramePreview != null && seekFramePreview.holdingCommit());
+        int buffered =
+                HudBuffer.secondary(
+                        position,
+                        duration,
+                        unavailable ? 0 : a.player.getBufferedPosition(),
+                        unavailable);
         if (duration > 0) {
             if (!timeline.isEnabled()) timeline.setEnabled(true);
             int max = Math.max(duration, position);
@@ -7609,6 +7626,7 @@ final class PlaybackControls {
             if (timeline.getMax() != 100) timeline.setMax(100);
             if (timeline.getProgress() != 0) timeline.setProgress(0);
         }
+        if (timeline.getSecondaryProgress() != buffered) timeline.setSecondaryProgress(buffered);
     }
 
     void visible(boolean visible) {

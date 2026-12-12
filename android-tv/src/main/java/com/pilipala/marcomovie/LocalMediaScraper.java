@@ -186,29 +186,11 @@ final class LocalMediaScraper {
             LocalMediaLibrary.LocalVideoItem item,
             List<TvSeriesScrapeDialog.MediaCandidate> candidates) {
         if (item == null || candidates == null || candidates.isEmpty()) return null;
-        int epCount = item.episodes != null ? item.episodes.size() : 0;
-        TvSeriesScrapeDialog.MediaCandidate best = null;
-        int bestScore = -1000;
-        for (TvSeriesScrapeDialog.MediaCandidate c : candidates) {
-            if (c == null || c.title == null || c.title.trim().isEmpty()) continue;
-            int score =
-                    TvSeriesScraper.scoreMetadataCandidate(
-                            item.title,
-                            item.year,
-                            item.isSeries,
-                            epCount,
-                            c.title,
-                            c.year,
-                            c.kind,
-                            c.totalEpisodes,
-                            c.posterUrl,
-                            c.score);
-            if (score > bestScore) {
-                bestScore = score;
-                best = c;
-            }
-        }
-        return bestScore >= 50 ? best : null;
+        return TvSeriesScrapeDialog.uniqueExact(
+                item.title,
+                TvSeriesScrapeDialog.sourceYear(item.title, item.year),
+                item.isSeries ? "tv" : "movie",
+                candidates);
     }
 
     private static String extractAndCacheFrame(Context context, String itemId, String mediaUri) {

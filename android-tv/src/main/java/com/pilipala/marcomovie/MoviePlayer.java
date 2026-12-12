@@ -1800,6 +1800,19 @@ public class MoviePlayer {
         return onMain(() -> !released && exo != null && exo.isPlaying());
     }
 
+    /** Best known absolute end of the current item buffer; zero when unavailable. */
+    public int getBufferedPosition() {
+        return onMain(
+                () -> {
+                    if (released
+                            || exo == null
+                            || !exo.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                            || exo.isCurrentMediaItemLive()
+                            || exo.getDuration() <= 0) return 0;
+                    return milliseconds(exo.getBufferedPosition());
+                });
+    }
+
     public int getCurrentPosition() {
         return onMain(() -> released || exo == null ? 0 : milliseconds(exo.getCurrentPosition()));
     }

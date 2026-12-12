@@ -560,31 +560,41 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         showHud("媒体音量 " + Math.round(level * 100) + "%", level);
     }
 
+    static void followSystemBrightness(MainActivity activity) {
+        setWindowBrightness(activity, WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+    }
+
+    private static void setWindowBrightness(MainActivity activity, float value) {
+        WindowManager.LayoutParams attrs = activity.getWindow().getAttributes();
+        if (attrs.screenBrightness == value) return;
+        attrs.screenBrightness = value;
+        activity.getWindow().setAttributes(attrs);
+    }
+
     private void restoreRememberedSourceBrightness() {
-        if (!a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, true)) return;
-        String siteKey =
-                (a.playbackControls != null && a.playbackControls.site != null)
-                        ? a.playbackControls.site.key
-                        : "";
-        if (siteKey == null || siteKey.isEmpty()) return;
-        try {
-            org.json.JSONObject map =
-                    new org.json.JSONObject(
-                            a.mobilePrefs().getString(Prefs.SOURCE_BRIGHTNESS_MAP, "{}"));
-            if (map.has(siteKey)) {
-                float saved = (float) map.optDouble(siteKey, -1.0);
-                if (saved >= 0.02f && saved <= 1.0f) {
-                    WindowManager.LayoutParams attrs = a.getWindow().getAttributes();
-                    attrs.screenBrightness = saved;
-                    a.getWindow().setAttributes(attrs);
+        boolean remember = a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, false);
+        float saved = -1f;
+        if (remember && a.playbackControls != null && a.playbackControls.site != null) {
+            String key = a.playbackControls.site.key;
+            if (key != null && !key.isEmpty()) {
+                try {
+                    saved =
+                            (float)
+                                    new org.json.JSONObject(
+                                                    a.mobilePrefs()
+                                                            .getString(
+                                                                    Prefs.SOURCE_BRIGHTNESS_MAP,
+                                                                    "{}"))
+                                            .optDouble(key, -1.0);
+                } catch (Exception ignored) {
                 }
             }
-        } catch (Exception ignored) {
         }
+        setWindowBrightness(a, MobilePlaybackPolicy.windowBrightness(remember, saved));
     }
 
     private void saveRememberedSourceBrightness(float level) {
-        if (!a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, true)) return;
+        if (!a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, false)) return;
         String siteKey =
                 (a.playbackControls != null && a.playbackControls.site != null)
                         ? a.playbackControls.site.key

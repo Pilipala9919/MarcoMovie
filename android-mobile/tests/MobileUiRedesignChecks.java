@@ -560,6 +560,53 @@ public final class MobileUiRedesignChecks {
                         && "三体".equals(PlayerChrome.formatMobileHeaderTitle("三体", "三体", true))
                         && "三体".equals(PlayerChrome.formatMobileHeaderTitle("三体", "", false)),
                 "Pillar 5: PlayerChrome.formatMobileHeaderTitle strips redundant generic single-episode labels");
+        check(
+                "三体 · 第 2 集 · 古筝行动"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "第02集 古筝行动", true))
+                        && "三体 · S02E02 · 暗夜"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "S02E02暗夜", true))
+                        && "三体 · 第 2 集"
+                                .equals(PlayerChrome.formatMobileHeaderTitle("三体", "EP02 三体", true))
+                        && "三体 · 第 2 集 · 归来"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "EP02", true, "归来")),
+                "HUD keeps real episode subtitles and hides repeated series titles");
+        org.json.JSONObject localTitles =
+                new org.json.JSONObject()
+                        .put("kind", "tv")
+                        .put("title", "三体 第二季")
+                        .put("episodes", new org.json.JSONObject().put("2", "破晓").put("3", "夜航"));
+        check(
+                "三体 · S02E02 · 破晓"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S02E02",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S02E02")))
+                        && "三体 · S02E03 · 夜航"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S02E03",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S02E03")))
+                        && "三体 · 第 3 集"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S01E03",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S01E03"))),
+                "HUD keeps titles aligned to the played episode; no cross-season fallback");
         String multiTitle = PlayerChrome.formatMobileHeaderTitle("三体", "第01集", true);
         check(
                 multiTitle.startsWith("三体 · ") && multiTitle.contains("1"),
@@ -2561,6 +2608,181 @@ public final class MobileUiRedesignChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        Cms.Video series = new Cms.Video();
+        series.title = "星河 第二季 [4K]";
+        series.year = "2026";
+        series.tag = "tv";
+        org.json.JSONObject binding =
+                new org.json.JSONObject()
+                        .put("title", "星河 第二季")
+                        .put("kind", "tv")
+                        .put("id", "123")
+                        .put("year", "2026")
+                        .put("provider", "bangumi")
+                        .put("count", 12)
+                        .put("episodes", new org.json.JSONObject().put("3", "雨过天晴"));
+        check(
+                MobileSeriesScrape.exact(series, java.util.Collections.singletonList(binding))
+                        == binding,
+                "Scrape: exact title, year, kind and season");
+        check(
+                MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Arrays.asList(
+                                                binding,
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("id", "456")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("year", "2025")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("kind", "movie")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("title", "星河 第一季")))
+                                == null,
+                "Scrape: ambiguous remakes and mismatched year, kind or season remain unbound");
+        check(
+                "雨过天晴".equals(MobileSeriesScrape.episodeTitle(binding, series.title, "S02E03"))
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "S01E03")
+                                .isEmpty()
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "第3集 预告")
+                                .isEmpty()
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "花絮").isEmpty()
+                        && "雨过天晴"
+                                .equals(
+                                        MobileSeriesScrape.episodeTitle(
+                                                binding.put("offset", 1), series.title, "第2集")),
+                "Scrape: episode number and offset, never list position, wrong season or preview");
+        check(
+                !MobileSeriesScrape.key("A", "S", "7", "X")
+                                .equals(MobileSeriesScrape.key("B", "S", "7", "X"))
+                        && !MobileSeriesScrape.key("A", "S", "7", "X")
+                                .equals(MobileSeriesScrape.key("A", "S2", "7", "X")),
+                "Scrape: scope by subscription and source");
+        java.util.List<org.json.JSONObject> candidates = new java.util.ArrayList<>();
+        MobileScrapeDialog.parseDouban(
+                new org.json.JSONObject()
+                        .put(
+                                "items",
+                                new org.json.JSONArray()
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", "movie")
+                                                        .put("id", "21")
+                                                        .put("title", "星河"))
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", "actor")
+                                                        .put("id", "22")
+                                                        .put("title", "李星河"))),
+                candidates);
+        MobileScrapeDialog.parseBangumi(
+                new org.json.JSONObject()
+                        .put(
+                                "list",
+                                new org.json.JSONArray()
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", 2)
+                                                        .put("id", 31)
+                                                        .put("name_cn", "星河")
+                                                        .put("eps", 12))),
+                candidates);
+        check(
+                candidates.size() == 2
+                        && "movie".equals(candidates.get(0).optString("kind"))
+                        && "tv".equals(candidates.get(1).optString("kind")),
+                "Scrape: parse film and show, exclude actor");
+        org.json.JSONObject epTitles =
+                MobileScrapeDialog.episodes(
+                        new org.json.JSONObject()
+                                .put(
+                                        "data",
+                                        new org.json.JSONArray()
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 1)
+                                                                .put("name_cn", "开场"))
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 1.5)
+                                                                .put("name_cn", "附录"))
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 2)
+                                                                .put("type", 1)
+                                                                .put("name_cn", "幕后"))));
+        check(
+                epTitles.length() == 1 && "开场".equals(epTitles.optString("1")),
+                "Scrape: reject specials and fractional episodes");
+        Cms.Video cuts = new Cms.Video();
+        cuts.title = "星河";
+        cuts.year = "2026";
+        Cms.Line cutsLine = new Cms.Line();
+        Cms.Episode low = new Cms.Episode();
+        low.name = "1080p";
+        Cms.Episode high = new Cms.Episode();
+        high.name = "4K";
+        cutsLine.episodes.add(low);
+        cutsLine.episodes.add(high);
+        cuts.lines.add(cutsLine);
+        check(
+                MobileSeriesScrape.kind(cuts).isEmpty(),
+                "Scrape: multiple quality variants do not prove a series");
+        org.json.JSONObject film =
+                new org.json.JSONObject(
+                        "{\"id\":87,\"title\":\"普通作品\",\"production_companies\":[{\"id\":420}]}");
+        check(
+                MobileCuratedDiscovery.verifiedStudioFilm("marvel", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("disney", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("dc", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("marvel", 88, film),
+                "Studio: require the expected film and production company IDs");
+        film.put("title", "漫威 DC Disney");
+        film.put(
+                "production_companies",
+                new org.json.JSONArray("[{\"id\":4200,\"name\":\"Marvel Studios\"}]"));
+        check(
+                !MobileCuratedDiscovery.verifiedStudioFilm("marvel", 87, film),
+                "Studio: never trust company prefix, name or title keywords");
+        for (String module : new String[] {"marvel", "dc", "disney"}) {
+            check(
+                    MobileCuratedDiscovery.moduleById(module).endpoints.isEmpty()
+                            && MobileCuratedDiscovery.parseDoubanDiscoveryJson(
+                                            "{\"data\":[{\"id\":87,\"title\":\"漫威\"}]}", module)
+                                    .isEmpty()
+                            && !MobileCuratedDiscovery.verifiedStudioFilm(
+                                    module,
+                                    87,
+                                    new org.json.JSONObject("{\"id\":87,\"title\":\"漫威\"}")),
+                    "Studio: no unrestricted charts or unverified producer in " + module);
+        }
+        check(
+                HudBuffer.secondary(1000, 5000, 3600, false) == 3600
+                        && HudBuffer.secondary(1000, 5000, 9000, false) == 5000
+                        && HudBuffer.secondary(2000, 5000, 1000, false) == 0
+                        && HudBuffer.secondary(1000, 0, 3600, false) == 0
+                        && HudBuffer.secondary(1000, 5000, 3600, true) == 0,
+                "Buffer end is clamped; unknown/live, pending seek and stale ranges clear the layer");
+        check(
+                HudBuffer.percent(60000, 80) == 48000
+                        && HudBuffer.percent(60000, 101) == 0
+                        && HudBuffer.percent(Integer.MAX_VALUE, 100) == Integer.MAX_VALUE
+                        && HudBuffer.cacheEnd(2.125) == 2125
+                        && HudBuffer.cacheEnd(Double.NaN) == 0
+                        && HudBuffer.cacheEnd(Double.POSITIVE_INFINITY) == 0,
+                "MediaPlayer content percentage and mpv absolute cache clock convert to ms safely");
         Path root = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         test1_MobileThemeAndPrefs(root);
         test2_MobileBottomSheetAndAntiHijack(root);
@@ -2894,6 +3116,18 @@ public final class MobileUiRedesignChecks {
     private static void test12_TenPointMobileUxOverhaul(Path root) throws Exception {
         String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
 
+        check(
+                !MobileActionRow.needsStack(320, 3, 96, 8)
+                        && MobileActionRow.needsStack(290, 3, 96, 8)
+                        && MobileActionRow.needsStack(320, 2, 160, 8)
+                        && !MobileActionRow.needsStack(320, 1, 340, 8),
+                "Dialog actions stack on narrow widths and large text, then return to rows");
+        check(
+                MobileBottomSheet.boundedWidth(1280, 48, 520) == 520
+                        && MobileBottomSheet.boundedWidth(320 - 80, 48, 520) == 192
+                        && MobileBottomSheet.boundedWidth(48, 32, 520) == 36
+                        && MobileBottomSheet.boundedWidth(-1, 48, 520) == 0,
+                "Dialog width respects measured cutout, split-screen and landscape bounds");
         // Item 1: Safe sheet height & compact subtitle HUD adjuster width
         check(
                 MobileBottomSheet.computeSafeSheetMaxHeightPx(1080, 120, 60)

@@ -83,6 +83,7 @@ final class PlayerChrome {
     final StateGlyph state;
     final TextView resolution;
     final Cms.Video chromeVideo;
+    private final Cms.Site chromeSite;
     boolean loading = true;
     boolean progressOnlyMode = false;
     boolean hdrSurfaceActive = false;
@@ -322,6 +323,11 @@ final class PlayerChrome {
     /** Pure-JVM mobile header title formatter combining title and cleaned episode name. */
     static String formatMobileHeaderTitle(
             String videoTitle, String episodeName, boolean multiEpisode) {
+        return formatMobileHeaderTitle(videoTitle, episodeName, multiEpisode, "");
+    }
+
+    static String formatMobileHeaderTitle(
+            String videoTitle, String episodeName, boolean multiEpisode, String scrapedTitle) {
         String base = videoTitle == null ? "" : videoTitle.trim();
         String rawEp = episodeName == null ? "" : episodeName.trim();
         if (rawEp.isEmpty() || rawEp.equalsIgnoreCase(base)) {
@@ -336,6 +342,18 @@ final class PlayerChrome {
                         ? cleaned.shortLabel
                         : rawEp;
         if (epPart.equalsIgnoreCase(base)) return base;
+        String subtitle = cleaned.subtitle.isEmpty() ? scrapedTitle : cleaned.subtitle;
+        if (subtitle != null) {
+            subtitle = subtitle.trim();
+            if (!subtitle.isEmpty()
+                    && !subtitle.equalsIgnoreCase(base)
+                    && !epPart.contains(subtitle)
+                    && !subtitle.contains("://")
+                    && !subtitle.matches(
+                            "(?i)(?:S[0-9]+)?(?:EP?|Episode|第)?[ ]*[0-9]+[ ]*[集话期]?|正片|HD|4K|HDR|[0-9]+p|超清|null")) {
+                epPart += " · " + subtitle;
+            }
+        }
         return base.isEmpty() ? epPart : base + " · " + epPart;
     }
 
@@ -391,7 +409,13 @@ final class PlayerChrome {
     }
 
     PlayerChrome(MainActivity host, Cms.Video video, Cms.Episode episode, boolean live) {
+        this(host, video, episode, live, null);
+    }
+
+    PlayerChrome(
+            MainActivity host, Cms.Video video, Cms.Episode episode, boolean live, Cms.Site site) {
         a = host;
+        chromeSite = site;
         chromeVideo = video;
         isLiveStream = live;
         modernTv = a.isTvDevice() && a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
@@ -481,7 +505,11 @@ final class PlayerChrome {
                             formatMobileHeaderTitle(
                                     video != null ? video.title : "",
                                     episode != null ? episode.name : "",
-                                    multiEp),
+                                    multiEp,
+                                    live
+                                            ? ""
+                                            : MobileSeriesScrape.episodeTitle(
+                                                    a, site, video, episode)),
                             15.5f,
                             MainActivity.WHITE);
             titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -2395,7 +2423,15 @@ final class PlayerChrome {
             if (titleView != null) {
                 String nextHeaderTitle =
                         formatMobileHeaderTitle(
-                                chromeVideo != null ? chromeVideo.title : "", epName, multiEp);
+                                chromeVideo != null ? chromeVideo.title : "",
+                                epName,
+                                multiEp,
+                                isLiveStream
+                                                || chromeVideo == null
+                                                || !chromeVideo.lines.contains(line)
+                                        ? ""
+                                        : MobileSeriesScrape.episodeTitle(
+                                                a, chromeSite, chromeVideo, episode));
                 if (!nextHeaderTitle.contentEquals(titleView.getText())) {
                     titleView.setText(nextHeaderTitle);
                 }

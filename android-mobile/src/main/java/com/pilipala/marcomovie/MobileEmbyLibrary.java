@@ -586,7 +586,72 @@ public final class MobileEmbyLibrary {
         return out.toString();
     }
 
+    /** A server media version is not a demuxed video track. Keep only the identifier and label. */
+    public static final class VideoVersion {
+        public final String id, label;
+
+        private VideoVersion(String id, String label) {
+            this.id = id;
+            this.label = label;
+        }
+    }
+
+    public List<VideoVersion> videoVersions(String itemId) throws Exception {
+        String id = segment(itemId);
+        JSONObject item =
+                get("/Users/" + user + "/Items/" + id + "?Fields=MediaSources,MediaStreams");
+        if (!id.equals(item.optString("Id"))) throw new IOException("Emby 条目不匹配");
+        JSONArray sources = item.optJSONArray("MediaSources");
+        List<VideoVersion> versions = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; sources != null && i < sources.length(); i++) {
+            JSONObject source = sources.optJSONObject(i);
+            if (source == null || source.isNull("Id") || source.optBoolean("RequiresOpening"))
+                continue;
+            String sourceId = source.optString("Id").trim();
+            if (sourceId.isEmpty() || !seen.add(sourceId)) continue;
+            String title = source.optString("Name", "").trim();
+            JSONArray streams = source.optJSONArray("MediaStreams");
+            for (int j = 0; streams != null && j < streams.length(); j++) {
+                JSONObject stream = streams.optJSONObject(j);
+                if (stream == null
+                        || !"Video".equalsIgnoreCase(stream.optString("Type"))
+                        || stream.optBoolean("IsExternal")
+                        || stream.optBoolean("IsAttachedPic")) continue;
+                int w = stream.optInt("Width"), h = stream.optInt("Height");
+                String format = w > 0 && h > 0 ? w + "×" + h : "";
+                String codec = stream.optString("Codec", "").trim();
+                if (!codec.isEmpty()) format += " " + codec.toUpperCase(Locale.ROOT);
+                if (!format.trim().isEmpty())
+                    title = format.trim() + (title.isEmpty() ? "" : " · " + title);
+                break;
+            }
+            versions.add(
+                    new VideoVersion(
+                            sourceId,
+                            "版本 "
+                                    + (versions.size() + 1)
+                                    + (title.isEmpty() ? "" : " · " + title)));
+        }
+        return versions;
+    }
+
+    public JSONObject resolveVersion(String itemId, VideoVersion version) throws Exception {
+        String address =
+                base
+                        + "/Videos/"
+                        + segment(itemId)
+                        + "/stream?Static=true&MediaSourceId="
+                        + encode(version.id);
+        return resolve(address, false, true);
+    }
+
     public JSONObject resolve(String address, boolean legacyPlayer) throws Exception {
+        return resolve(address, legacyPlayer, false);
+    }
+
+    private JSONObject resolve(String address, boolean legacyPlayer, boolean explicitVersion)
+            throws Exception {
         URI original = new URI(address);
         String basePath = new URI(base).getPath();
         if (basePath == null) basePath = "";
@@ -650,7 +715,7 @@ public final class MobileEmbyLibrary {
                         .put("EnableTranscoding", true)
                         .put("MaxStreamingBitrate", 80000000)
                         .put("DeviceProfile", profile);
-        if (!wanted.equals(id)) body.put("MediaSourceId", wanted);
+        if (explicitVersion || !wanted.equals(id)) body.put("MediaSourceId", wanted);
         JSONObject info = request(base + "/Items/" + id + "/PlaybackInfo", device, token, body);
         if (!info.optString("ErrorCode").isEmpty()) throw new IOException("Emby 无法为当前账号或设备提供播放方案");
         JSONArray sources = info.optJSONArray("MediaSources");
@@ -661,8 +726,11 @@ public final class MobileEmbyLibrary {
                 if (candidate != null && wanted.equals(candidate.optString("Id")))
                     source = candidate;
             }
-        if (source == null && wanted.equals(id) && sources != null && sources.length() > 0)
-            source = sources.optJSONObject(0);
+        if (source == null
+                && !explicitVersion
+                && wanted.equals(id)
+                && sources != null
+                && sources.length() > 0) source = sources.optJSONObject(0);
         if (source == null || source.optString("Id").isEmpty())
             throw new IOException("Emby 未返回所选媒体版本");
         if (source.optBoolean("RequiresOpening")) throw new IOException("当前 Emby 资源需要实时流打开协议");

@@ -19,7 +19,10 @@ with tempfile.TemporaryDirectory(prefix="mobile-search-tmdb-detail-") as tmp:
     runtime_cp = compile_real_android_sources(
         classes_dir=classes_dir,
         work_dir=work_dir,
-        test_sources=[ROOT / "android-mobile/tests/MobileSearchTmdbDetailOverhaulChecks.java"],
+        test_sources=[
+            ROOT / "android-mobile/tests/MobileSearchTmdbDetailOverhaulChecks.java",
+            ROOT / "android-mobile/tests/MobileStrictTmdbChecks.java",
+        ],
     )
     subprocess.run(
         [
@@ -31,6 +34,12 @@ with tempfile.TemporaryDirectory(prefix="mobile-search-tmdb-detail-") as tmp:
             "com.pilipala.marcomovie.MobileSearchTmdbDetailOverhaulChecks",
             str(MOBILE_SRC),
         ],
+        cwd=ROOT,
+        check=True,
+    )
+    subprocess.run(
+        [str(JDK / ("java" + SUFFIX)), "-cp", os.pathsep.join(map(str, runtime_cp)),
+         "com.pilipala.marcomovie.MobileStrictTmdbChecks"],
         cwd=ROOT,
         check=True,
     )

@@ -768,6 +768,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
         public String text;
         public int mode;
         public int rgbColor;
+        public int colorOrdinal;
         public int lane;
         public long startMs;
         public long durationMs;
@@ -801,6 +802,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
         private final String[] droppedIds = new String[DROPPED_RING_SIZE];
 
         private int droppedCursor = 0;
+        private int nextColorOrdinal;
         private int activeCount = 0;
         private long lastEffectiveMs = Long.MIN_VALUE;
         private int lastViewW = -1;
@@ -857,6 +859,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
             }
             droppedCursor = 0;
             activeCount = 0;
+            nextColorOrdinal = 0;
             lastEffectiveMs = Long.MIN_VALUE;
         }
 
@@ -1061,6 +1064,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
                     free.text = item.text;
                     free.mode = mode;
                     free.rgbColor = item.rgbColor;
+                    free.colorOrdinal = nextColorOrdinal++;
                     free.lane = lane;
                     free.startMs = item.timeMs;
                     free.durationMs = duration;

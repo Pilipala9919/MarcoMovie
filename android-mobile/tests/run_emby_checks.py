@@ -69,6 +69,15 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({"Items": [{"Id": "s1", "Name": "Series"}], "TotalRecordCount": 45})
         elif path.endswith("/Items/s1"):
             self.reply({"Id": "s1", "Name": "Series", "Type": "Series"})
+        elif path.endswith("/Items/e1"):
+            self.reply({"Id": "e1", "MediaSources": [
+                {"Id": "m1", "Name": "Original", "MediaStreams": [
+                    {"Type": "Audio", "Codec": "aac"},
+                    {"Type": "Video", "Width": 3840, "Height": 2160, "Codec": "hevc"},
+                    {"Type": "Video", "Width": 1280, "Height": 720}]},
+                {"Id": "m1"}, {"Id": "transcode", "Name": "Mobile"},
+                {"Id": ""}, {"Id": "opening", "RequiresOpening": True},
+                {"Id": "e1"}, {"Id": "missing"}]})
         elif path.endswith("/Episodes"):
             self.reply({"Items": [{"Id": "e1", "Name": "Episode", "ParentIndexNumber": 1,
                                   "IndexNumber": 1, "MediaSources": [{"Id": "m1"}]}], "TotalRecordCount": 1})

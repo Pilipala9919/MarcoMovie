@@ -390,6 +390,13 @@ public final class MpvPlayer extends MoviePlayer {
     private final Context context;
     private final SharedPreferences prefs;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final MpvOutputRefresh outputRefresh =
+            new MpvOutputRefresh(main::post, this::refreshOutput);
+    // DV5 can require a shader before the first frame. Never wait for a layout/size callback.
+    private final MpvOutputRefresh colorRefresh =
+            new MpvOutputRefresh(main::postAtFrontOfQueue, this::evaluateDolbyVisionDecodePipeline);
+    private int deliveredWidth, deliveredHeight;
+    private volatile long displayDrops = -1, decoderDrops = -1;
     private final AudioManager audio;
     private boolean nativeCreated;
     private boolean initialized;
@@ -416,6 +423,7 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile int width;
     private volatile int height;
     private volatile double positionSec;
+    private volatile int cacheEndMs;
     private volatile double durationSec;
     private volatile String videoCodec = "";
     private volatile String audioCodec = "";
@@ -466,22 +474,28 @@ public final class MpvPlayer extends MoviePlayer {
     private final MPVLib.EventObserver observer =
             new MPVLib.EventObserver() {
                 @Override
-                public void eventProperty(String property) {}
+                public void eventProperty(String property) {
+                    if ("demuxer-cache-time".equals(property)) cacheEndMs = 0;
+                }
 
                 @Override
                 public void eventProperty(String property, long value) {
                     if (released) return;
                     if ("dwidth".equals(property)) {
                         width = (int) Math.max(0L, value);
-                        notifyVideoSize();
+                        outputRefresh.request();
                     } else if ("dheight".equals(property)) {
                         height = (int) Math.max(0L, value);
-                        notifyVideoSize();
+                        outputRefresh.request();
+                    } else if ("frame-drop-count".equals(property)) {
+                        displayDrops = value;
+                    } else if ("decoder-frame-drop-count".equals(property)) {
+                        decoderDrops = value;
                     } else if ("current-tracks/video/dolby-vision-profile".equals(property)) {
                         int nextProfile = (int) value;
                         boolean wasHdr = isHdrVideo();
                         dolbyVisionProfile = nextProfile;
-                        main.postAtFrontOfQueue(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        colorRefresh.request();
                         boolean nowHdr = isHdrVideo();
                         if (nowHdr != wasHdr) {
                             notifyHdrChanged(nowHdr);
@@ -494,6 +508,8 @@ public final class MpvPlayer extends MoviePlayer {
                     if (released) return;
                     if ("time-pos".equals(property) && value >= 0) {
                         positionSec = value;
+                    } else if ("demuxer-cache-time".equals(property)) {
+                        cacheEndMs = HudBuffer.cacheEnd(value);
                     } else if ("duration".equals(property) && value > 0) {
                         durationSec = value;
                     }
@@ -520,7 +536,7 @@ public final class MpvPlayer extends MoviePlayer {
                     } else if ("video-params/gamma".equals(property)) {
                         boolean wasHdr = isHdrVideo();
                         videoGamma = text;
-                        main.post(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        outputRefresh.request();
                         boolean nowHdr = isHdrVideo();
                         if (nowHdr != wasHdr) {
                             notifyHdrChanged(nowHdr);
@@ -528,23 +544,23 @@ public final class MpvPlayer extends MoviePlayer {
                     } else if ("video-params/colormatrix".equals(property)) {
                         boolean wasHdr = isHdrVideo();
                         videoColorMatrix = text;
-                        main.postAtFrontOfQueue(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        colorRefresh.request();
                         boolean nowHdr = isHdrVideo();
                         if (nowHdr != wasHdr) {
                             notifyHdrChanged(nowHdr);
                         }
                     } else if ("video-params/primaries".equals(property)) {
                         videoPrimaries = text;
-                        main.post(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        outputRefresh.request();
                     } else if ("video-params/colorlevels".equals(property)) {
                         videoColorLevels = text;
-                        main.post(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        outputRefresh.request();
                     } else if ("video-params/pixelformat".equals(property)) {
                         videoPixelFormat = text;
-                        main.post(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        outputRefresh.request();
                     } else if ("hwdec-current".equals(property)) {
                         hwdecCurrent = text;
-                        main.postAtFrontOfQueue(MpvPlayer.this::evaluateDolbyVisionDecodePipeline);
+                        colorRefresh.request();
                     } else if ("sub-text".equals(property)) {
                         final SubtitleListener listener = subtitleListener;
                         if (listener != null) {
@@ -562,11 +578,7 @@ public final class MpvPlayer extends MoviePlayer {
                     if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
                         main.post(MpvPlayer.this::handleFileLoaded);
                     } else if (eventId == MPVLib.MPV_EVENT_VIDEO_RECONFIG) {
-                        main.postAtFrontOfQueue(
-                                () -> {
-                                    syncVideoDimensions();
-                                    evaluateDolbyVisionDecodePipeline();
-                                });
+                        outputRefresh.request();
                     } else if (eventId == MPVLib.MPV_EVENT_END_FILE) {
                         main.post(MpvPlayer.this::handleEndFile);
                     }
@@ -677,9 +689,12 @@ public final class MpvPlayer extends MoviePlayer {
             initialized = true;
             MPVLib.addObserver(observer);
             MPVLib.observeProperty("time-pos", MPVLib.MPV_FORMAT_DOUBLE);
+            MPVLib.observeProperty("demuxer-cache-time", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
             MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
+            MPVLib.observeProperty("frame-drop-count", MPVLib.MPV_FORMAT_INT64);
+            MPVLib.observeProperty("decoder-frame-drop-count", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("dwidth", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("dheight", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("video-codec", MPVLib.MPV_FORMAT_STRING);
@@ -728,29 +743,19 @@ public final class MpvPlayer extends MoviePlayer {
         }
     }
 
-    private void notifyVideoSize() {
-        final int w = width;
-        final int h = height;
-        if (w <= 0 || h <= 0) return;
-        main.post(
-                () -> {
-                    if (!released && sizeListener != null) {
-                        sizeListener.onVideoSizeChanged(MpvPlayer.this, w, h);
-                    }
-                });
-    }
-
-    private void syncVideoDimensions() {
-        if (released || !initialized) return;
-        Integer w = MPVLib.getPropertyInt("dwidth");
-        Integer h = MPVLib.getPropertyInt("dheight");
-        if (w == null || w <= 0) w = MPVLib.getPropertyInt("width");
-        if (h == null || h <= 0) h = MPVLib.getPropertyInt("height");
-        if (w != null && w > 0 && h != null && h > 0) {
-            width = w;
-            height = h;
-            if (sizeListener != null) sizeListener.onVideoSizeChanged(MpvPlayer.this, w, h);
-        }
+    private void refreshOutput() {
+        if (released || !initialized || !prepared) return;
+        // These fields are filled by observeProperty. Synchronous JNI reads during reconfig
+        // can wait on the decoder/render thread and stall gestures and animation.
+        evaluateDolbyVisionDecodePipeline();
+        int w = width, h = height;
+        if (sizeListener == null
+                || w <= 0
+                || h <= 0
+                || (w == deliveredWidth && h == deliveredHeight)) return;
+        deliveredWidth = w;
+        deliveredHeight = h;
+        sizeListener.onVideoSizeChanged(this, w, h);
     }
 
     private void handleFileLoaded() {
@@ -759,9 +764,7 @@ public final class MpvPlayer extends MoviePlayer {
         if (prepareStarted > 0 && firstFrameMs < 0) {
             firstFrameMs = SystemClock.elapsedRealtime() - prepareStarted;
         }
-        syncVideoDimensions();
-        refreshColorPropsFromNative();
-        evaluateDolbyVisionDecodePipeline();
+        refreshOutput();
         try {
             if (Math.abs(speed - 1.0f) > 0.01f) {
                 MPVLib.setPropertyDouble("speed", (double) speed);
@@ -923,7 +926,9 @@ public final class MpvPlayer extends MoviePlayer {
     public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener listener) {
         onMain(
                 () -> {
+                    deliveredWidth = deliveredHeight = 0;
                     sizeListener = listener;
+                    if (listener != null && prepared) outputRefresh.request();
                     return null;
                 });
     }
@@ -972,29 +977,9 @@ public final class MpvPlayer extends MoviePlayer {
         if (listener != null) {
             main.post(
                     () -> {
-                        if (!released) listener.onHdrChanged(hdrFlag);
+                        if (!released && listener == hdrChangedListener && hdrFlag == isHdrVideo())
+                            listener.onHdrChanged(hdrFlag);
                     });
-        }
-    }
-
-    private void refreshColorPropsFromNative() {
-        if (released || !initialized) return;
-        try {
-            Integer dvp = MPVLib.getPropertyInt("current-tracks/video/dolby-vision-profile");
-            if (dvp != null && dvp > 0) dolbyVisionProfile = dvp;
-            String cm = MPVLib.getPropertyString("video-params/colormatrix");
-            if (cm != null && !cm.isEmpty()) videoColorMatrix = cm;
-            String pr = MPVLib.getPropertyString("video-params/primaries");
-            if (pr != null && !pr.isEmpty()) videoPrimaries = pr;
-            String gm = MPVLib.getPropertyString("video-params/gamma");
-            if (gm != null && !gm.isEmpty()) videoGamma = gm;
-            String cl = MPVLib.getPropertyString("video-params/colorlevels");
-            if (cl != null && !cl.isEmpty()) videoColorLevels = cl;
-            String px = MPVLib.getPropertyString("video-params/pixelformat");
-            if (px != null && !px.isEmpty()) videoPixelFormat = px;
-            String hw = MPVLib.getPropertyString("hwdec-current");
-            if (hw != null && !hw.isEmpty()) hwdecCurrent = hw;
-        } catch (Throwable ignored) {
         }
     }
 
@@ -1153,9 +1138,13 @@ public final class MpvPlayer extends MoviePlayer {
                     eofReached = false;
                     activeAppAiTrackSid = -1;
                     activeAppAiTrackUri = "";
+                    cacheEndMs = 0;
                     positionSec = 0;
                     durationSec = 0;
                     firstFrameMs = -1;
+                    displayDrops = decoderDrops = -1;
+                    deliveredWidth = deliveredHeight = 0;
+                    videoGamma = "";
                     dolbyVisionProfile = -1;
                     videoColorMatrix = "";
                     videoPrimaries = "";
@@ -1245,6 +1234,7 @@ public final class MpvPlayer extends MoviePlayer {
     public void seekTo(int ms) {
         onMain(
                 () -> {
+                    cacheEndMs = 0;
                     checkState();
                     double seconds = Math.max(0, ms) / 1000.0;
                     MPVLib.command(
@@ -1260,6 +1250,11 @@ public final class MpvPlayer extends MoviePlayer {
     @Override
     public boolean isPlaying() {
         return !released && prepared && !paused;
+    }
+
+    @Override
+    public int getBufferedPosition() {
+        return released || !prepared ? 0 : cacheEndMs;
     }
 
     @Override
@@ -1367,6 +1362,11 @@ public final class MpvPlayer extends MoviePlayer {
             info.put("audio_decoder", audioCodec);
             info.put("video_mime", videoCodec);
             info.put("video_colormatrix", videoColorMatrix);
+            info.put("color_space", videoPrimaries);
+            info.put("color_transfer", videoGamma);
+            info.put("color_range", videoColorLevels);
+            if (displayDrops >= 0) info.put("vo_dropped_frames", displayDrops);
+            if (decoderDrops >= 0) info.put("decoder_dropped_frames", decoderDrops);
             info.put("dolby_vision_profile", dolbyVisionProfile);
             info.put("dovi_p5_fallback_shader", doviP5ShaderActive);
             info.put(

@@ -166,7 +166,7 @@ final class MobileSettingsIndex {
                 "按钮 排序 工具栏 自定义 添减 添加 移除 隐藏 显示 hud");
         add(SUB_PLAYBACK, "ms-skip-intro", "播放与触控手势", "自动跳过剧集片头", "片头 theintrodb introdb 自动跳过");
         add(SUB_PLAYBACK, "ms-manual-skip", "播放与触控手势", "跳过片头 / 片尾秒数", "片头 片尾 秒数 跳过");
-        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "返回桌面悬浮小窗", "小窗 画中画 pip home");
+        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "播放时返回桌面自动画中画", "悬浮小窗 画中画 pip home");
         add(SUB_PLAYBACK, "ms-bg-audio", "播放与触控手势", "后台与锁屏继续听剧", "后台 锁屏 音频 听剧");
         add(SUB_PLAYBACK, "ms-tunneled", "播放与触控手势", "4K HDR 硬件直通", "隧道 4k hdr tunneled 直通 高级 调试");
         add(SUB_PLAYBACK, "ms-sw-audio", "播放与触控手势", "兼容音频软解码", "音频 软解 声音 无声 media3 高级 调试");
