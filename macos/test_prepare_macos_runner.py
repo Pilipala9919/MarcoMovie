@@ -1171,5 +1171,38 @@ public class VideoOutput: NSObject {
         self.assertIn("lastPaused = true", mdk_stop)
 
 
+    def test_mdk_mediainfo_control_queue_serialization_contracts(self):
+        native_dir = prepare_platform.MACOS_NATIVE_DIR
+        mdk_swift = (native_dir / "MarcoMdkBridge.swift").read_text(encoding="utf-8")
+
+        # MDK's C-API `mediaInfo()` mutates an unlocked internal cache inside libmdk.
+        # Callbacks invoked on MDK's internal threads must never call `refreshTracksAndVideoInfo`
+        # or `handle.mediaInfo()` synchronously; they must schedule asynchronously on `controlQueue`.
+        self.assertIn("private func scheduleRefreshTracksAndVideoInfo()", mdk_swift)
+        self.assertIn("withExtendedLifetime((box, retainedDevice, retainedQueue, retainedLayer))", mdk_swift)
+        set_render_api = mdk_swift.split("func setRenderAPI(", 1)[1].split("func setActiveTracks(", 1)[0]
+        self.assertIn("guard let rawApi = rawApi else { return }", set_render_api)
+        mdk_shutdown = mdk_swift.split("func shutdown()", 1)[1].split("private func applyAspectRatio(", 1)[0]
+        self.assertIn("validHandle.setVideoSurfaceSize(width: -1, height: -1)", mdk_shutdown)
+        self.assertNotIn("validHandle.setRenderAPI(nil)", mdk_shutdown)
+
+        handle_prepared = mdk_swift.split("private func handlePrepared(", 1)[1].split(
+            "private func handlePlaybackStateChanged(", 1
+        )[0]
+        self.assertIn("scheduleRefreshTracksAndVideoInfo()", handle_prepared)
+        self.assertNotIn("refreshTracksAndVideoInfo(handle:", handle_prepared)
+
+        handle_status = mdk_swift.split("private func handleMediaStatusChanged(", 1)[1].split(
+            "private func handleMediaEvent(", 1
+        )[0]
+        self.assertIn("scheduleRefreshTracksAndVideoInfo()", handle_status)
+        self.assertNotIn("refreshTracksAndVideoInfo(handle:", handle_status)
+
+        handle_event = mdk_swift.split("private func handleMediaEvent(", 1)[1].split(
+            "private func startTelemetryPollTimer(", 1
+        )[0]
+        self.assertIn("scheduleRefreshTracksAndVideoInfo()", handle_event)
+        self.assertNotIn("refreshTracksAndVideoInfo(handle:", handle_event)
+
 if __name__ == "__main__":
     unittest.main()

@@ -260,6 +260,10 @@ private struct MarcoMdkPlayerHandle {
   }
 
   func setRenderAPI(_ rawApi: UnsafeRawPointer?, voOpaque: UnsafeMutableRawPointer? = nil) {
+    // Both libmdk's C wrapper and C++ `VideoPresenter::setRenderAPI` unconditionally dereference
+    // `rawApi` (calling `api->type()` without a NULL check). To release the renderer and its
+    // RenderAPI, call `setVideoSurfaceSize(width: -1, height: -1)` instead.
+    guard let rawApi = rawApi else { return }
     let fn: SetRenderAPIFn? = loadFn(.setRenderAPI)
     fn?(object, rawApi, voOpaque)
   }
@@ -627,6 +631,8 @@ final class MarcoMdkEngine: @unchecked Sendable {
   private var isShuttingDown: Bool = false
   private var isActivePlayback: Bool = false
   private var renderScheduled: Bool = false
+  private var tracksRefreshScheduledGen: Int = -1
+  private var telemetryTickCount: Int = 0
   private var renderSurfaceConfigured: Bool = false
   private var lastSurfaceWidth: Int32 = 0
   private var lastSurfaceHeight: Int32 = 0
@@ -1165,6 +1171,7 @@ final class MarcoMdkEngine: @unchecked Sendable {
     }
     isShuttingDown = true
     isActivePlayback = false
+    tracksRefreshScheduledGen = -1
     let handle = playerHandle
     playerHandle = nil
     let box = callbackBox
@@ -1183,6 +1190,9 @@ final class MarcoMdkEngine: @unchecked Sendable {
 
     guard let validHandle = handle else { return }
     let lib = library
+    let retainedDevice = metalDevice
+    let retainedQueue = commandQueue
+    let retainedLayer = metalLayer
 
     // Clear all callbacks first so no further C invocations can enter Swift.
     validHandle.setRenderCallback(cb: nil, opaque: nil)
@@ -1190,21 +1200,24 @@ final class MarcoMdkEngine: @unchecked Sendable {
     validHandle.onStateChanged(cb: nil, opaque: nil)
     validHandle.onEvent(cb: nil, opaque: nil)
 
-    // Release Metal renderer synchronously on renderQueue before destroying player.
+    // Release Metal renderer & RenderAPI synchronously on renderQueue before destroying player.
+    // Note: `setVideoSurfaceSize(-1, -1)` destroys both the VideoRenderer and RenderAPI in libmdk;
+    // never call `setRenderAPI(nil)` because `VideoPresenter::setRenderAPI` dereferences `api` unconditionally.
     renderQueue.sync {
       box?.activeDrawable = nil
       validHandle.setVideoSurfaceSize(width: -1, height: -1)
-      validHandle.setRenderAPI(nil)
     }
 
-    // Stop & destroy on controlQueue asynchronously so UI never stalls.
+    // Stop & destroy on controlQueue asynchronously so UI never stalls. Keep the callback box and
+    // Metal objects alive until `mdkPlayerAPI_delete` has joined all MDK threads.
     controlQueue.async {
-      validHandle.setNextMedia(nil, startPosition: -1, flags: 0)
-      validHandle.setState(MDK_STATE_STOPPED)
-      _ = validHandle.waitFor(MDK_STATE_STOPPED, timeoutMs: 1500)
-      var mutablePtr: UnsafeRawPointer? = validHandle.apiRaw
-      lib.mdkPlayerAPI_delete(&mutablePtr)
-      _ = box // retain callbackBox until mdkPlayerAPI_delete joins all MDK threads
+      withExtendedLifetime((box, retainedDevice, retainedQueue, retainedLayer)) {
+        validHandle.setNextMedia(nil, startPosition: -1, flags: 0)
+        validHandle.setState(MDK_STATE_STOPPED)
+        _ = validHandle.waitFor(MDK_STATE_STOPPED, timeoutMs: 1500)
+        var mutablePtr: UnsafeRawPointer? = validHandle.apiRaw
+        lib.mdkPlayerAPI_delete(&mutablePtr)
+      }
     }
   }
 
@@ -1223,6 +1236,34 @@ final class MarcoMdkEngine: @unchecked Sendable {
     handle.setAspectRatio(value)
   }
 
+  /// Serializes all `mdkPlayerAPI->mediaInfo()` calls onto `controlQueue`.
+  /// `mdkPlayerAPI->mediaInfo()` is NOT thread-safe: it overwrites an unlocked internal
+  /// cached `mdkMediaInfo` (freeing its previous metadata hash-table & stream vectors),
+  /// so calling it concurrently from MDK's decoder/reader callback threads and the
+  /// `controlQueue` telemetry timer causes heap corruption / double-free (`SIGABRT`).
+  private func scheduleRefreshTracksAndVideoInfo() {
+    stateLock.lock()
+    if isShuttingDown || !isActivePlayback || tracksRefreshScheduledGen == loadGeneration {
+      stateLock.unlock()
+      return
+    }
+    let gen = loadGeneration
+    tracksRefreshScheduledGen = gen
+    stateLock.unlock()
+
+    controlQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.stateLock.lock()
+      if self.tracksRefreshScheduledGen == gen {
+        self.tracksRefreshScheduledGen = -1
+      }
+      let valid = self.isActivePlayback && !self.isShuttingDown && self.loadGeneration == gen
+      self.stateLock.unlock()
+      guard valid, let handle = self.activeHandle() else { return }
+      self.refreshTracksAndVideoInfo(handle: handle)
+    }
+  }
+
   private func handlePrepared(positionMs: Int64) {
     stateLock.lock()
     let active = isActivePlayback && !isShuttingDown
@@ -1235,9 +1276,7 @@ final class MarcoMdkEngine: @unchecked Sendable {
       }
       return
     }
-    if let handle = activeHandle() {
-      refreshTracksAndVideoInfo(handle: handle)
-    }
+    scheduleRefreshTracksAndVideoInfo()
     scheduleRenderFrame()
   }
 
@@ -1266,6 +1305,8 @@ final class MarcoMdkEngine: @unchecked Sendable {
 
     let isLoaded = (newStatus & MDK_MEDIA_STATUS_LOADED) != 0 || (newStatus & MDK_MEDIA_STATUS_PREPARED) != 0
     if isLoaded {
+      let newlyLoaded = (newStatus & MDK_MEDIA_STATUS_LOADED) != 0 && (oldStatus & MDK_MEDIA_STATUS_LOADED) == 0
+      let newlyPrepared = (newStatus & MDK_MEDIA_STATUS_PREPARED) != 0 && (oldStatus & MDK_MEDIA_STATUS_PREPARED) == 0
       stateLock.lock()
       let shouldEmitLoaded = isActivePlayback && !didEmitLoadedForLoad
       if shouldEmitLoaded {
@@ -1273,8 +1314,11 @@ final class MarcoMdkEngine: @unchecked Sendable {
       }
       stateLock.unlock()
 
-      if let handle = activeHandle() {
-        refreshTracksAndVideoInfo(handle: handle)
+      if shouldEmitLoaded || newlyLoaded || newlyPrepared {
+        scheduleRefreshTracksAndVideoInfo()
+      }
+      if newlyPrepared {
+        scheduleRenderFrame()
       }
       if shouldEmitLoaded {
         DispatchQueue.main.async { [weak self] in
@@ -1334,9 +1378,7 @@ final class MarcoMdkEngine: @unchecked Sendable {
         }
         return
       }
-      if let handle = activeHandle() {
-        refreshTracksAndVideoInfo(handle: handle)
-      }
+      scheduleRefreshTracksAndVideoInfo()
       return
     }
     if error < 0 && category.hasPrefix("reader") && category != "reader.buffering" && !hasFirst {
@@ -1375,7 +1417,14 @@ final class MarcoMdkEngine: @unchecked Sendable {
       playbackClock.updateBufferedPosition(posSec + Double(bufMs) / 1000.0)
     }
 
-    if let infoPtr = handle.mediaInfo() {
+    // Probe `mediaInfo()` every tick only until a duration is known, then every 2s (20 x 100ms):
+    // fewer calls into MDK's unlocked cache from the poll timer.
+    telemetryTickCount &+= 1
+    stateLock.lock()
+    let shouldProbeDuration = isActivePlayback && (lastDurationSec <= 0 || telemetryTickCount % 20 == 0)
+    stateLock.unlock()
+
+    if shouldProbeDuration, let infoPtr = handle.mediaInfo() {
       // mdkMediaInfo offset 8: int64_t duration (ms)
       let durMs = infoPtr.load(fromByteOffset: 8, as: Int64.self)
       if durMs > 0 {
@@ -1396,6 +1445,8 @@ final class MarcoMdkEngine: @unchecked Sendable {
     }
   }
 
+  /// Must only be called on `controlQueue` so `handle.mediaInfo()` and reads from its
+  /// returned internal `mdkMediaInfo*` buffer never race across threads.
   private func refreshTracksAndVideoInfo(handle: MarcoMdkPlayerHandle) {
     guard let infoPtr = handle.mediaInfo() else { return }
 
