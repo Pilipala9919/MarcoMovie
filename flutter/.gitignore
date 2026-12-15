@@ -1,0 +1,14 @@
+# Flutter tooling artifacts (shared by all desktop targets).
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+
+# Assets copied in by prepare_platform.py / prepare_ohos.py at build time.
+/assets/catpaw/
+/assets/js-host/
+/assets/logo_mark.png
+/assets/brand-horizontal-dark.png
+/assets/brand-horizontal-light.png
+/assets/python-host/*
+!/assets/python-host/desktop_runner.py

@@ -6328,6 +6328,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             defaultTargetPlatform == TargetPlatform.macOS)) {
       return kernel == 'ijk' ? 'videotoolbox-copy' : 'videotoolbox';
     }
+    // Linux GPU drivers (notably NVIDIA on Wayland) can expose hardware
+    // decoding while failing to share the decoded frame with the GL texture,
+    // leaving audio playing over a blank video surface. Keep decoding on the
+    // GPU but copy frames to system memory for a reliable upload path.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) {
+      return 'auto-copy';
+    }
     return switch (kernel) {
       'ijk' => 'auto-copy',
       'mpv' => 'auto-safe',

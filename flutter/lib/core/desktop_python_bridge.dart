@@ -196,13 +196,15 @@ class DesktopPythonBridge implements PythonSourceChannel {
       );
     }
     final pyDir = File(exe).parent.path;
-    final has311Dll = File(
-      '$pyDir${Platform.pathSeparator}python311.dll',
-    ).existsSync();
+    final sep = Platform.pathSeparator;
+    final has311 = Platform.isWindows
+        ? File('$pyDir${sep}python311.dll').existsSync()
+        : Directory('$pyDir$sep..${sep}lib${sep}python3.11').existsSync() ||
+              File('$pyDir${sep}python3.11').existsSync();
     return PythonRuntimeStatus(
       ready: true,
       backend: 'cpython-3.11-desktop',
-      version: has311Dll ? '3.11' : '3.x',
+      version: has311 ? '3.11' : '3.x',
       executablePath: exe,
       runnerPath: runner,
     );

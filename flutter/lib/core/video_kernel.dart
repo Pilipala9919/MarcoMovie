@@ -637,6 +637,21 @@ class VideoKernel {
     this.debugSurface,
   });
 
+  /// Video output configuration shared by every `media_kit` player.
+  ///
+  /// On Linux, `media_kit_video`'s OpenGL texture path creates a second GL
+  /// context and renders mpv into it. With the NVIDIA proprietary driver (in
+  /// particular under Wayland/Hyprland) that surface stays black while audio
+  /// keeps playing. The software render path uploads decoded frames through a
+  /// pixel buffer instead, so the picture is always visible at the cost of one
+  /// copy per frame.
+  static VideoControllerConfiguration _videoConfiguration(String hwdec) {
+    return VideoControllerConfiguration(
+      hwdec: hwdec,
+      enableHardwareAcceleration: kIsWeb || !Platform.isLinux,
+    );
+  }
+
   factory VideoKernel.create({
     Player? debugPlayer,
     Widget? debugVideoSurface,
@@ -664,7 +679,7 @@ class VideoKernel {
                 !isMdkDebug
             ? VideoController(
                 debugPlayer,
-                configuration: VideoControllerConfiguration(hwdec: hwdec),
+                configuration: _videoConfiguration(hwdec),
               )
             : null,
         ohosPlatform: isOhosDebug
@@ -715,7 +730,7 @@ class VideoKernel {
       mediaKitController: debugVideoSurface == null
           ? VideoController(
               nativePlayer,
-              configuration: VideoControllerConfiguration(hwdec: hwdec),
+              configuration: _videoConfiguration(hwdec),
             )
           : null,
       debugSurface: debugVideoSurface,
