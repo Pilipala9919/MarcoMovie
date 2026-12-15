@@ -252,6 +252,13 @@ public final class CspEngine implements SourceEngine {
                     } catch (Throwable ignored) {
                     }
                     boolean usingRequestedJar = primaryJar.equals(requestedJar);
+                    Map<String, String> approvedCredentials =
+                            usingRequestedJar
+                                    ? NetdiskCookieSync.approvedCredentials(app, config, site)
+                                    : Collections.<String, String>emptyMap();
+                    if (approvedCredentials.isEmpty() && usingRequestedJar) {
+                        approvedCredentials = NetdiskCookieSync.tvFolderCredentials(app);
+                    }
                     Object ext =
                             usingRequestedJar
                                     ? NetdiskCookieSync.approvedExt(app, config, site)
@@ -260,21 +267,22 @@ public final class CspEngine implements SourceEngine {
                             usingRequestedJar
                                     && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
                                             .equals(pluginSha256);
-                    // This Pan implementation fetches each provider field as a URL during init.
-                    if (verifiedPanAccountStore) {
+                    // Pan implementations and the CatVod-derived guard spiders fetch every
+                    // provider field as a URL during init, so approved logins are handed over
+                    // as local cookie-file pointers instead of raw credential values.
+                    if (!approvedCredentials.isEmpty()) {
+                        boolean panFamily = false;
                         for (Class<?> parent = candidate.getClass();
                                 parent != null;
                                 parent = parent.getSuperclass()) {
                             if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
-                                ext =
-                                        NetdiskCookieSync.panFileExt(
-                                                app,
-                                                site.ext,
-                                                NetdiskCookieSync.approvedCredentials(
-                                                        app, config, site));
+                                panFamily = true;
                                 break;
                             }
                         }
+                        ext =
+                                NetdiskCookieSync.panFileExt(
+                                        app, panFamily ? site.ext : ext, approvedCredentials);
                     }
                     spider.init(app, ext == null ? "" : ext.toString());
                 }
