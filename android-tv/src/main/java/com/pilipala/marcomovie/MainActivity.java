@@ -2860,6 +2860,7 @@ public final class MainActivity extends Activity {
     }
 
     void renderPage(String title, String eyebrow, boolean navigation) {
+        updateScreen = null;
         preparePage(navigation);
         root = newGlassBackdropRoot();
         root.setClipChildren(false);
@@ -3646,6 +3647,9 @@ public final class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         invalidateLiveAutoPlayIntents();
+        if (RemoteNoticeManager.get(this).handleBackPressed(this)) {
+            return;
+        }
         if (!layoutReady && current == null) {
             super.onBackPressed();
             return;
@@ -5440,6 +5444,7 @@ public final class MainActivity extends Activity {
         if (layoutReady && !privateMode) {
             SourceController.runDailyAutoUpdateIfNeeded(this, false);
         }
+        RemoteNoticeManager.get(this).onActivityForeground(this);
     }
 
     @Override
@@ -5535,6 +5540,7 @@ public final class MainActivity extends Activity {
             PrivacySpace.active = false;
         }
         if (activeActivity == this) activeActivity = null;
+        RemoteNoticeManager.get(this).onActivityDestroyed(this);
         cancelActiveTransition();
         dismissOnboarding();
         clearPlaybackLoading();

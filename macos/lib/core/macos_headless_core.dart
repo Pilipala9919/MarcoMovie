@@ -39,6 +39,7 @@ import 'netdisk_service.dart';
 import 'netdisk_session.dart';
 import 'quark_account.dart';
 import 'quark_drive.dart';
+import 'remote_notice.dart';
 import 'resilient_http_client.dart';
 import 'series_scraper.dart';
 import 'spider_gateway.dart';
@@ -860,6 +861,12 @@ class MacosHeadlessCoreBridge {
         return _rpcUpdateCheck();
       case 'updateDownload':
         return _rpcUpdateDownload();
+      case 'remoteNoticeCached':
+        return _rpcRemoteNoticeCached();
+      case 'remoteNoticeCheck':
+        return _rpcRemoteNoticeCheck();
+      case 'remoteNoticeDismiss':
+        return _rpcRemoteNoticeDismiss(args);
       case 'diagnosticsExport':
         return _rpcDiagnosticsExport();
 
@@ -6311,6 +6318,96 @@ class MacosHeadlessCoreBridge {
       'checksum': update.checksum ?? '',
       'packageFileName': update.packageFileName ?? '',
     };
+  }
+
+  static const String _keyMacosRemoteNoticeCache =
+      'macos_remote_notice_cached_blocking_v1';
+  static const String _keyMacosRemoteNoticeDismissed =
+      'macos_remote_notice_dismissed_ids_v1';
+  final RemoteNoticeService _remoteNoticeService = RemoteNoticeService();
+
+  int _parsedBuildNumber() => int.tryParse(_buildNumber.trim()) ?? 0;
+
+  Future<Map<String, dynamic>> _rpcRemoteNoticeCached() async {
+    final prefs = await _ensurePrefs();
+    final raw = prefs.getString(_keyMacosRemoteNoticeCache);
+    if (raw == null || raw.trim().isEmpty) {
+      return <String, dynamic>{'hasCache': false, 'blocking': null};
+    }
+    final resolved = RemoteNoticeService.resolveCachedBlocking(
+      rawCachedJson: raw,
+      platform: 'macos',
+      currentVersion: _appVersion,
+      currentBuild: _parsedBuildNumber(),
+    );
+    if (resolved == null) {
+      await prefs.remove(_keyMacosRemoteNoticeCache);
+      return <String, dynamic>{'hasCache': true, 'blocking': null};
+    }
+    return <String, dynamic>{'hasCache': true, 'blocking': resolved.toJson()};
+  }
+
+  Future<Map<String, dynamic>> _rpcRemoteNoticeCheck() async {
+    final prefs = await _ensurePrefs();
+    final dismissed = RemoteNoticeService.decodeDismissedIds(
+      prefs.getStringList(_keyMacosRemoteNoticeDismissed),
+    );
+    final buildNum = _parsedBuildNumber();
+    try {
+      final eval = await _remoteNoticeService.fetchAndEvaluate(
+        platform: 'macos',
+        currentVersion: _appVersion,
+        currentBuild: buildNum,
+        dismissedIds: dismissed,
+      );
+      if (eval.blockingNotice != null) {
+        final blocking = eval.blockingNotice!;
+        if (blocking.cacheOffline) {
+          final encoded = RemoteNoticeService.encodeCachedBlocking(
+            notice: blocking,
+            cachedVersion: _appVersion,
+            cachedBuild: buildNum,
+          );
+          await prefs.setString(_keyMacosRemoteNoticeCache, encoded);
+        } else {
+          await prefs.remove(_keyMacosRemoteNoticeCache);
+        }
+        return <String, dynamic>{
+          'ok': true,
+          'blocking': blocking.toJson(),
+          'dismissible': null,
+          'error': null,
+        };
+      }
+      await prefs.remove(_keyMacosRemoteNoticeCache);
+      return <String, dynamic>{
+        'ok': true,
+        'blocking': null,
+        'dismissible': eval.dismissibleNotice?.toJson(),
+        'error': null,
+      };
+    } catch (e) {
+      return <String, dynamic>{
+        'ok': false,
+        'blocking': null,
+        'dismissible': null,
+        'error': e.toString(),
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> _rpcRemoteNoticeDismiss(
+      Map<String, dynamic> args) async {
+    final id = (args['id'] ?? '').toString().trim();
+    if (id.isNotEmpty) {
+      final prefs = await _ensurePrefs();
+      final updated = RemoteNoticeService.appendDismissedId(
+        id,
+        prefs.getStringList(_keyMacosRemoteNoticeDismissed),
+      );
+      await prefs.setStringList(_keyMacosRemoteNoticeDismissed, updated);
+    }
+    return <String, dynamic>{'ok': true};
   }
 
   Future<Map<String, dynamic>> _rpcUpdateDownload() async {

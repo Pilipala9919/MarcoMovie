@@ -38,6 +38,10 @@ final class MarcoMenuActionTarget: NSObject, NSMenuItemValidation {
   // MARK: - NSMenuItemValidation
 
   func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    if let store = resolvedStore(), store.activeBlockingNotice != nil {
+      return menuItem.action == #selector(checkForUpdates(_:))
+    }
+
     if menuItem.action == #selector(sendPlayerCommand(_:)) {
       guard let store = resolvedStore(), store.activePlaybackRequest != nil else {
         return false
@@ -963,6 +967,11 @@ extension MainFlutterWindow {
       win.marcoClampVisibleIfNeeded()
       win.marcoEnsureWindowChromeVisible()
       win.marcoNotifyDisplayChanged()
+    }
+    marcoAddWindowObserver(NSApplication.didBecomeActiveNotification, object: nil) { _ in
+      Task { @MainActor in
+        await MarcoAppStore.shared?.checkRemoteNoticeOnForeground()
+      }
     }
   }
 

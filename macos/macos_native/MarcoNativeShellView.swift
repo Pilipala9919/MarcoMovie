@@ -282,6 +282,8 @@ struct MarcoNativeRootView: View {
     let showSplash = !store.isBootstrapped && store.isLoadingBootstrap && store.sites.isEmpty
     let isShowingDetail = store.presentedDetailTarget != nil
 
+    let isBlocked = store.activeBlockingNotice != nil
+
     ZStack(alignment: .top) {
       MarcoCinemaCanvasBackground()
         .ignoresSafeArea()
@@ -305,6 +307,8 @@ struct MarcoNativeRootView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .ignoresSafeArea(.container, edges: .top)
+      .disabled(isBlocked)
+      .allowsHitTesting(!isBlocked)
 
       if store.activePlaybackRequest == nil {
         MarcoCinemaTopBar(
@@ -313,6 +317,8 @@ struct MarcoNativeRootView: View {
           lastSpaceSection: $lastSpaceSection
         )
         .zIndex(50)
+        .disabled(isBlocked)
+        .allowsHitTesting(!isBlocked)
       }
 
       if let playReq = store.activePlaybackRequest {
@@ -320,13 +326,25 @@ struct MarcoNativeRootView: View {
           .id(playReq.id)
           .zIndex(120)
           .ignoresSafeArea()
+          .disabled(isBlocked)
+          .allowsHitTesting(!isBlocked)
       }
 
       toastOverlayLayer
         .zIndex(220)
         .allowsHitTesting(false)
 
-      hiddenKeyboardShortcutButtons
+      if !isBlocked {
+        hiddenKeyboardShortcutButtons
+      }
+
+      if let blocking = store.activeBlockingNotice {
+        MarcoRemoteNoticeOverlayView(store: store, notice: blocking)
+          .zIndex(500)
+      } else if let notice = store.activeDismissibleNotice {
+        MarcoRemoteNoticeOverlayView(store: store, notice: notice)
+          .zIndex(490)
+      }
     }
     .modifier(MarcoRootSheetsModifier(store: store))
     .onChange(of: store.selectedSection) { _, next in

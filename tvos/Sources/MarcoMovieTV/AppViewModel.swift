@@ -164,6 +164,16 @@ public final class AppViewModel: ObservableObject {
     @Published public private(set) var lanBindQrPayload: String = ""
     @Published public var statusBannerMessage: String?
     @Published public private(set) var isSyncingWebDav = false
+    @Published public private(set) var activeBlockingNotice: RemoteNotice?
+    @Published public private(set) var activeDismissibleNotice: RemoteNotice?
+    @Published public private(set) var remoteNoticeStatusText: String?
+
+    private let remoteNoticeService = RemoteNoticeService()
+    private var remoteNoticeTask: Task<Void, Never>?
+    private var lastRemoteNoticeSuccessAt: Date?
+    private var hasStartedRemoteNoticeCheck = false
+    private var isRemoteNoticeFetchInFlight = false
+    private var remoteNoticeFetchGeneration: UInt64 = 0
 
     private var lanServer: LanConfigServer?
     private var searchTask: Task<Void, Never>?
@@ -673,7 +683,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func startLivePlayback(channel: LiveChannel) {
-        guard activePlayback == nil, selectedDetailContext == nil else { return }
+        guard activeBlockingNotice == nil, activePlayback == nil, selectedDetailContext == nil else { return }
         let allChannels = liveGroups.flatMap(\.channels)
         let flatIdx = allChannels.firstIndex(of: channel) ?? 0
         let activeLiveSource = config.publicSupportedLives.indices.contains(selectedLiveSourceIndex)
@@ -709,7 +719,7 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Source-Bound Detail Opening (Continue Watching / History / Favorites)
 
     public func openDetail(site: CmsSite, video: CmsVideo, autoPlay: Bool = false) {
-        guard selectedDetailContext == nil, activePlayback == nil else { return }
+        guard activeBlockingNotice == nil, selectedDetailContext == nil, activePlayback == nil else { return }
         if preferences.ambientPosterSync && !site.isEffectivelyPrivate && !video.poster.isEmpty {
             backdropPosterUrl = video.poster
         }
@@ -806,7 +816,8 @@ public final class AppViewModel: ObservableObject {
     // MARK: - History, Favorites & Playback Persistence
 
     public func startVodPlayback(site: CmsSite, video: CmsVideo, lineIndex: Int, episodeIndex: Int, resumeMs: Int = 0) {
-        guard activePlayback == nil,
+        guard activeBlockingNotice == nil,
+              activePlayback == nil,
               video.lines.indices.contains(lineIndex),
               video.lines[lineIndex].episodes.indices.contains(episodeIndex)
         else { return }
@@ -1057,5 +1068,148 @@ public final class AppViewModel: ObservableObject {
             webdavConfig = storage.loadWebDavConfig()
             statusBannerMessage = error.localizedDescription
         }
+    }
+
+    // MARK: - Remote Notice & Force-Upgrade Gate
+
+    private static let remoteNoticeCacheKey = "marco_tvos_remote_notice_cached_blocking_v1"
+    private static let remoteNoticeDismissedKey = "marco_tvos_remote_notice_dismissed_ids_v1"
+
+    public func onForegroundRemoteNoticeCheck() {
+        #if DEBUG && os(tvOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["MARCO_TEST_SUBSCRIPTION"] != nil {
+            return
+        }
+        #endif
+        restoreCachedRemoteBlockingIfNeeded()
+        let shouldFetch: Bool
+        if !hasStartedRemoteNoticeCheck {
+            shouldFetch = true
+        } else if let last = lastRemoteNoticeSuccessAt {
+            shouldFetch = Date().timeIntervalSince(last) >= RemoteNoticeService.foregroundRecheckInterval
+        } else {
+            shouldFetch = true
+        }
+        if shouldFetch && !isRemoteNoticeFetchInFlight {
+            hasStartedRemoteNoticeCheck = true
+            refreshRemoteNotice(manualRetry: false)
+        }
+    }
+
+    public func refreshRemoteNotice(manualRetry: Bool) {
+        if !manualRetry && isRemoteNoticeFetchInFlight {
+            return
+        }
+        if manualRetry {
+            remoteNoticeStatusText = "正在连接服务器重新检查状态…"
+        }
+        remoteNoticeTask?.cancel()
+        isRemoteNoticeFetchInFlight = true
+        remoteNoticeFetchGeneration &+= 1
+        let generation = remoteNoticeFetchGeneration
+        let (ver, build) = RemoteNoticeService.installedAppVersionAndBuild()
+        let dismissed = RemoteNoticeService.decodeDismissedIds(
+            from: UserDefaults.standard.stringArray(forKey: Self.remoteNoticeDismissedKey)
+        )
+        let svc = remoteNoticeService
+        remoteNoticeTask = Task { [weak self] in
+            defer {
+                if let strongSelf = self, strongSelf.remoteNoticeFetchGeneration == generation {
+                    strongSelf.isRemoteNoticeFetchInFlight = false
+                }
+            }
+            do {
+                let eval = try await svc.fetchAndEvaluate(
+                    platform: "appletv",
+                    currentVersion: ver,
+                    currentBuild: build,
+                    dismissedIds: dismissed
+                )
+                guard !Task.isCancelled else { return }
+                self?.applyRemoteNoticeEvaluation(eval, version: ver, build: build, manualRetry: manualRetry)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                if manualRetry {
+                    self?.remoteNoticeStatusText = "暂时无法连接服务器，请检查网络后重试。"
+                }
+            }
+        }
+    }
+
+    public func dismissCurrentRemoteAnnouncement() {
+        guard let notice = activeDismissibleNotice, !notice.blocking else { return }
+        let updated = RemoteNoticeService.appendDismissedId(
+            notice.id,
+            existing: UserDefaults.standard.stringArray(forKey: Self.remoteNoticeDismissedKey)
+        )
+        UserDefaults.standard.set(updated, forKey: Self.remoteNoticeDismissedKey)
+        activeDismissibleNotice = nil
+        remoteNoticeStatusText = nil
+    }
+
+    private func restoreCachedRemoteBlockingIfNeeded() {
+        guard let raw = UserDefaults.standard.data(forKey: Self.remoteNoticeCacheKey) else { return }
+        let (ver, build) = RemoteNoticeService.installedAppVersionAndBuild()
+        if let resolved = RemoteNoticeService.resolveCachedBlocking(
+            data: raw,
+            platform: "appletv",
+            currentVersion: ver,
+            currentBuild: build
+        ) {
+            activateBlockingNotice(resolved)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.remoteNoticeCacheKey)
+            if activeBlockingNotice?.cacheOffline == true {
+                activeBlockingNotice = nil
+            }
+        }
+    }
+
+    private func applyRemoteNoticeEvaluation(
+        _ eval: RemoteNoticeEvaluation,
+        version: String,
+        build: Int,
+        manualRetry: Bool
+    ) {
+        lastRemoteNoticeSuccessAt = Date()
+        if let blocking = eval.blockingNotice {
+            if blocking.cacheOffline,
+               let encoded = RemoteNoticeService.encodeCachedBlocking(
+                   blocking,
+                   cachedVersion: version,
+                   cachedBuild: build
+               )
+            {
+                UserDefaults.standard.set(encoded, forKey: Self.remoteNoticeCacheKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.remoteNoticeCacheKey)
+            }
+            activateBlockingNotice(blocking)
+            remoteNoticeStatusText = manualRetry ? "当前版本仍受限，请扫码更新后再试。" : nil
+            return
+        }
+
+        let wasBlocking = activeBlockingNotice != nil
+        activeBlockingNotice = nil
+        remoteNoticeStatusText = nil
+        UserDefaults.standard.removeObject(forKey: Self.remoteNoticeCacheKey)
+        if wasBlocking {
+            statusBannerMessage = "限制已解除，可继续正常使用"
+        }
+        if let dismissible = eval.dismissibleNotice {
+            activeDismissibleNotice = dismissible
+        }
+    }
+
+    private func activateBlockingNotice(_ notice: RemoteNotice) {
+        activeBlockingNotice = notice
+        activeDismissibleNotice = nil
+        showSiteSwitcherSheet = false
+        showLanQrModal = false
+        showNetdiskSheet = false
+        selectedDetailContext = nil
+        activePlayback = nil
     }
 }

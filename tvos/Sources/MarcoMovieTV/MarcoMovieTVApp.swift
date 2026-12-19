@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 public struct MarcoMovieTVApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var appModel: AppViewModel
 
     @MainActor public init() {
@@ -55,6 +56,14 @@ public struct MarcoMovieTVApp: App {
                     }
                 }
                 .preferredColorScheme(.dark)
+                .task {
+                    appModel.onForegroundRemoteNoticeCheck()
+                }
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active {
+                        appModel.onForegroundRemoteNoticeCheck()
+                    }
+                }
         }
     }
 }

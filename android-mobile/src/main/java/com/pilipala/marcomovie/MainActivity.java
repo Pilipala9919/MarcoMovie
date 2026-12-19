@@ -3140,6 +3140,9 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (RemoteNoticeManager.get(this).handleBackPressed(this)) {
+            return;
+        }
         if (activeOnboarding != null) {
             activeOnboarding.handleBackPressed();
             return;
@@ -4719,6 +4722,7 @@ public final class MainActivity extends Activity {
         activeActivity = this;
         foreground = true;
         resumed = true;
+        RemoteNoticeManager.get(this).onActivityForeground(this);
         if (pendingResumeAfterSubtitlePickTicket >= 0) {
             int subResumeTicket = pendingResumeAfterSubtitlePickTicket;
             long subResumeDeadline = pendingResumeAfterSubtitlePickUntilMs;
@@ -5162,6 +5166,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroying = true;
+        RemoteNoticeManager.get(this).onActivityDestroyed(this);
         resumePlayerAfterSubtitlePick = false;
         pendingResumeAfterSubtitlePickTicket = -1;
         pendingResumeAfterSubtitlePickUntilMs = 0L;

@@ -23,6 +23,7 @@ import 'ui/adaptive_shell.dart';
 import 'ui/apple_theme.dart';
 import 'ui/ios_launch_splash.dart';
 import 'ui/ios_liquid_glass.dart';
+import 'ui/remote_notice_gate.dart';
 import 'ui/tv/tv_living_room_shell.dart';
 import 'ui/windows_title_bar.dart';
 import 'ui/windows_appearance.dart';
@@ -476,7 +477,11 @@ class _OhosDockNavigatorObserver extends NavigatorObserver {
   }
 }
 
-class _MarcoMovieAppState extends State<MarcoMovieApp> {
+class _MarcoMovieAppState extends State<MarcoMovieApp>
+    with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final RemoteNoticeGateController _remoteNoticeController =
+      RemoteNoticeGateController();
   late final _ohosDockObserver = _OhosDockNavigatorObserver();
   late final _ohosWindowChanges = Listenable.merge([
     OhosRuntime.reduceMotion,
@@ -484,6 +489,21 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
   ]);
   final IosRootTabNavigatorObserver _rootTabNavigatorObserver =
       IosRootTabNavigatorObserver();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPopRoute() => _remoteNoticeController.handlePopRoute();
 
   @override
   Widget build(BuildContext context) {
@@ -500,6 +520,7 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
       valueListenable: AppleTheme.mode,
       builder: (context, themeMode, _) {
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           scrollBehavior: const AppScrollBehavior(),
           navigatorObservers: <NavigatorObserver>[
             _rootTabNavigatorObserver,
@@ -609,6 +630,12 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 : (_isIosAppPlatform()
                     ? IosLaunchCurtainHost(child: child)
                     : child);
+            final gated = RemoteNoticeGate(
+              storage: widget.storage,
+              navigatorKey: _navigatorKey,
+              controller: _remoteNoticeController,
+              child: wrapped,
+            );
             final content = AnnotatedRegion<SystemUiOverlayStyle>(
               value: overlayStyle,
               child: DefaultTextStyle.merge(
@@ -619,9 +646,9 @@ class _MarcoMovieAppState extends State<MarcoMovieApp> {
                 child: isWin
                     ? WindowsAppearanceHost(
                         directory: widget.storage.dataDirectory,
-                        child: wrapped,
+                        child: gated,
                       )
-                    : wrapped,
+                    : gated,
               ),
             );
             if (!OhosRuntime.isOhos) return content;

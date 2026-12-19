@@ -4169,6 +4169,12 @@ final class MarcoAppStore: ObservableObject {
   @Published var buildNumber = "77"
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
+  @Published var activeBlockingNotice: MarcoRemoteNotice?
+  @Published var activeDismissibleNotice: MarcoRemoteNotice?
+  @Published var remoteNoticeStatusText: String?
+  private var lastRemoteNoticeFetchAt: Date?
+  private var hasStartedRemoteNoticeCheck = false
+  private var isCheckingRemoteNotice = false
 
   // Global Poster-Adaptive Ambient Glow forwarded to decoupled MarcoAmbientBackdropStore
   // (never @Published here so hover updates never re-diff MarcoAppStore observers!)
@@ -5074,6 +5080,9 @@ final class MarcoAppStore: ObservableObject {
         showOfficialNoticeSheet = true
       }
       Task { @MainActor [weak self] in
+        await self?.checkRemoteNoticeOnForeground()
+      }
+      Task { @MainActor [weak self] in
         await self?.loadTmdbConfig()
       }
       async let homeTask: Void = loadHome(forceRefresh: false)
@@ -5089,6 +5098,92 @@ final class MarcoAppStore: ObservableObject {
     officialNoticeAckVersion = appVersion
     showOfficialNoticeSheet = false
     try? await bridge.callVoid("ackOfficialNotice", params: ["version": appVersion])
+  }
+
+  func checkRemoteNoticeOnForeground() async {
+    guard isBootstrapped else { return }
+    if let cached: MarcoRemoteNoticeCachedPayload = try? await bridge.call("remoteNoticeCached") {
+      if let blocking = cached.blocking {
+        activateBlockingRemoteNotice(blocking)
+      } else if cached.hasCache == true, activeBlockingNotice?.cacheOffline == true {
+        activeBlockingNotice = nil
+        remoteNoticeStatusText = nil
+      }
+    }
+    let shouldFetch: Bool
+    if !hasStartedRemoteNoticeCheck {
+      shouldFetch = true
+    } else if let last = lastRemoteNoticeFetchAt {
+      shouldFetch = Date().timeIntervalSince(last) >= 300
+    } else {
+      shouldFetch = true
+    }
+    if shouldFetch {
+      hasStartedRemoteNoticeCheck = true
+      await refreshRemoteNotice(manualRetry: false)
+    }
+  }
+
+  func refreshRemoteNotice(manualRetry: Bool) async {
+    guard !isCheckingRemoteNotice else { return }
+    isCheckingRemoteNotice = true
+    if manualRetry {
+      remoteNoticeStatusText = "正在连接服务器重新检查状态…"
+    }
+    defer { isCheckingRemoteNotice = false }
+    do {
+      let res: MarcoRemoteNoticeCheckPayload = try await bridge.call("remoteNoticeCheck")
+      if !res.ok {
+        if manualRetry {
+          remoteNoticeStatusText = "暂时无法连接服务器，请检查网络后重试。"
+        }
+        return
+      }
+      lastRemoteNoticeFetchAt = Date()
+      if let blocking = res.blocking {
+        activateBlockingRemoteNotice(blocking)
+        remoteNoticeStatusText = manualRetry ? "当前版本仍受限，请按提示完成更新后再试。" : nil
+        return
+      }
+      let wasBlocking = activeBlockingNotice != nil
+      activeBlockingNotice = nil
+      remoteNoticeStatusText = nil
+      if wasBlocking {
+        showToast("限制已解除，可继续正常使用")
+      }
+      if let notice = res.dismissible, !showOfficialNoticeSheet {
+        activeDismissibleNotice = notice
+      }
+    } catch {
+      if manualRetry {
+        remoteNoticeStatusText = "暂时无法连接服务器，请检查网络后重试。"
+      }
+    }
+  }
+
+  func dismissRemoteAnnouncement() async {
+    guard let notice = activeDismissibleNotice, !notice.blocking else { return }
+    activeDismissibleNotice = nil
+    remoteNoticeStatusText = nil
+    try? await bridge.callVoid("remoteNoticeDismiss", params: ["id": notice.id])
+  }
+
+  private func activateBlockingRemoteNotice(_ notice: MarcoRemoteNotice) {
+    activeBlockingNotice = notice
+    activeDismissibleNotice = nil
+    activePlaybackRequest = nil
+    presentedDetailTarget = nil
+    showOfficialNoticeSheet = false
+    showImportConfigSheet = false
+    showEmbyConnectSheet = false
+    showSubscriptionManagerSheet = false
+    showSiteConnectivitySheet = false
+    showMultiDepotSheet = false
+    showNetdiskSheet = false
+    showPrivacyPinSheet = false
+    showAuthorContactSheet = false
+    MarcoPreferencesWindowController.shared.closeIfOpen()
+    MarcoAboutWindowController.shared.closeIfOpen()
   }
 
   // MARK: - Privacy 5-Tap Trigger
@@ -5828,6 +5923,7 @@ final class MarcoAppStore: ObservableObject {
   // MARK: - Playback Bridge Helpers
 
   func startPlayback(request: MarcoPlaybackRequest) {
+    guard activeBlockingNotice == nil else { return }
     activePlaybackRequest = request
   }
 

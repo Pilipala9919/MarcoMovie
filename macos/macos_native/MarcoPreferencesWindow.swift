@@ -29,6 +29,7 @@ final class MarcoPreferencesWindowController: NSObject, NSWindowDelegate, NSTool
   }
 
   func show(store: MarcoAppStore, pane: MarcoPreferencesPane = .general) {
+    guard store.activeBlockingNotice == nil else { return }
     self.store = store
     if let existingWindow = self.window {
       selectPane(pane, animated: existingWindow.isVisible)
@@ -72,6 +73,10 @@ final class MarcoPreferencesWindowController: NSObject, NSWindowDelegate, NSTool
 
     win.makeKeyAndOrderFront(nil)
     NSApp.activate()
+  }
+
+  func closeIfOpen() {
+    window?.close()
   }
 
   func selectPane(_ pane: MarcoPreferencesPane, animated: Bool) {
@@ -161,6 +166,7 @@ final class MarcoAboutWindowController: NSObject, NSWindowDelegate {
   }
 
   func show(store: MarcoAppStore) {
+    guard store.activeBlockingNotice == nil else { return }
     if let existingWindow = self.window {
       hostingController?.rootView = MarcoAboutPreferencesPane(store: store)
       existingWindow.makeKeyAndOrderFront(nil)
@@ -191,6 +197,10 @@ final class MarcoAboutWindowController: NSObject, NSWindowDelegate {
 
     win.makeKeyAndOrderFront(nil)
     NSApp.activate()
+  }
+
+  func closeIfOpen() {
+    window?.close()
   }
 }
 

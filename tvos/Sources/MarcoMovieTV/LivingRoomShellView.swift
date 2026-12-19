@@ -15,31 +15,35 @@ public struct LivingRoomShellView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            if !appModel.hasConfiguredSources && appModel.selectedTab == .discover {
-                WelcomeEmptyStateView()
-                    .tvAmbientPageBackground(appModel)
-            } else {
-                GeometryReader { screen in
-                    ZStack(alignment: .top) {
-                        ForEach(LivingRoomTab.allCases) { tab in
-                            if tab == appModel.selectedTab || visitedTabs.contains(tab) {
-                                tabPage(tab)
-                                    .opacity(tab == appModel.selectedTab ? 1 : 0)
-                                    .disabled(tab != appModel.selectedTab)
-                                    .allowsHitTesting(tab == appModel.selectedTab)
-                                    .accessibilityHidden(tab != appModel.selectedTab)
+            Group {
+                if !appModel.hasConfiguredSources && appModel.selectedTab == .discover {
+                    WelcomeEmptyStateView()
+                        .tvAmbientPageBackground(appModel)
+                } else {
+                    GeometryReader { screen in
+                        ZStack(alignment: .top) {
+                            ForEach(LivingRoomTab.allCases) { tab in
+                                if tab == appModel.selectedTab || visitedTabs.contains(tab) {
+                                    tabPage(tab)
+                                        .opacity(tab == appModel.selectedTab ? 1 : 0)
+                                        .disabled(tab != appModel.selectedTab)
+                                        .allowsHitTesting(tab == appModel.selectedTab)
+                                        .accessibilityHidden(tab != appModel.selectedTab)
+                                }
                             }
+                            topNavigation
+                                .padding(.horizontal, max(34, screen.size.width * 0.05))
+                                .padding(.top, max(16, screen.size.height * 0.033))
                         }
-                        topNavigation
-                            .padding(.horizontal, max(34, screen.size.width * 0.05))
-                            .padding(.top, max(16, screen.size.height * 0.033))
+                        .frame(width: screen.size.width, height: screen.size.height)
                     }
-                    .frame(width: screen.size.width, height: screen.size.height)
+                    .ignoresSafeArea()
+                    .onAppear { visitedTabs.insert(appModel.selectedTab) }
+                    .onChange(of: appModel.selectedTab) { tab in visitedTabs.insert(tab) }
                 }
-                .ignoresSafeArea()
-                .onAppear { visitedTabs.insert(appModel.selectedTab) }
-                .onChange(of: appModel.selectedTab) { tab in visitedTabs.insert(tab) }
             }
+            .disabled(appModel.activeBlockingNotice != nil || appModel.activeDismissibleNotice != nil)
+            .allowsHitTesting(appModel.activeBlockingNotice == nil && appModel.activeDismissibleNotice == nil)
 
             if let banner = appModel.statusBannerMessage {
                 Text(banner)
@@ -59,7 +63,18 @@ public struct LivingRoomShellView: View {
                         }
                     }
             }
+
+            if let blocking = appModel.activeBlockingNotice {
+                RemoteNoticeOverlayView(notice: blocking)
+                    .environmentObject(appModel)
+                    .zIndex(999)
+            } else if let notice = appModel.activeDismissibleNotice {
+                RemoteNoticeOverlayView(notice: notice)
+                    .environmentObject(appModel)
+                    .zIndex(998)
+            }
         }
+        .disabled(false)
         #if os(tvOS)
         .fullScreenCover(isPresented: $appModel.showSiteSwitcherSheet) {
             SiteDepotSwitcherSheet()

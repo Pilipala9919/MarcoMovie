@@ -986,6 +986,7 @@ public final class LiteActivity extends Activity {
             runBackgroundWebdavSync(true);
         }
         maybeShowFirstLaunchOfficialNotice();
+        LiteRemoteNotice.get(this).onActivityForeground(this);
     }
 
     int dp(int n) {
@@ -10711,6 +10712,9 @@ public final class LiteActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (LiteRemoteNotice.get(this).handleBackPressed(this)) {
+            return;
+        }
         if (homeVisible) {
             finish();
             return;
@@ -10784,6 +10788,7 @@ public final class LiteActivity extends Activity {
                 home();
             }
         }
+        LiteRemoteNotice.get(this).onActivityForeground(this);
     }
 
     @Override
@@ -10810,6 +10815,7 @@ public final class LiteActivity extends Activity {
         dismissActiveInPlayerDialog();
         dismissActiveRecordSourceDialog();
         dismissActiveOfficialNoticeDialog();
+        LiteRemoteNotice.get(this).onActivityDestroyed(this);
         cancelWork();
         closePairing();
         stopCastServer();
