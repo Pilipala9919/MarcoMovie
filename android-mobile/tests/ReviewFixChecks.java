@@ -379,6 +379,15 @@ public final class ReviewFixChecks {
                         && TvLayoutPolicy.formFactor(false, true, 390) == TvLayoutPolicy.FORM_PHONE,
                 "form factor distinguishes TV, tablet, and phone");
         check(
+                TvLayoutPolicy.formFactorForDisplay(1280, 720, 186) == TvLayoutPolicy.FORM_TABLET
+                        && TvLayoutPolicy.formFactorForDisplay(1280, 683, 186)
+                                == TvLayoutPolicy.FORM_PHONE
+                        && TvLayoutPolicy.formFactorForDisplay(1080, 2400, 420)
+                                == TvLayoutPolicy.FORM_PHONE
+                        && TvLayoutPolicy.formFactorForDisplay(2560, 1600, 320)
+                                == TvLayoutPolicy.FORM_TABLET,
+                "full-display form factor keeps 720p sw600dp tablets out of the zoomed phone canvas");
+        check(
                 TvLayoutPolicy.useBottomDock(1080, 2400, TvLayoutPolicy.FORM_PHONE)
                         && !TvLayoutPolicy.useBottomDock(2400, 1080, TvLayoutPolicy.FORM_PHONE)
                         && !TvLayoutPolicy.useBottomDock(1920, 1080, TvLayoutPolicy.FORM_TV),

@@ -13,6 +13,21 @@ final class TvLayoutPolicy {
         return value >= 90 && value <= 120 ? value : 100;
     }
 
+    /**
+     * Returns the touch-screen form factor for full physical display dimensions.
+     *
+     * <p>Callers must pass the real display size (not app-window metrics that exclude system bars
+     * or shrink in multi-window), otherwise a 720p tablet just above the sw600dp boundary can be
+     * misclassified as a phone and unnecessarily zoomed into the 390dp phone canvas.
+     */
+    static int formFactorForDisplay(int widthPixels, int heightPixels, int densityDpi) {
+        int smallestDp =
+                densityDpi > 0
+                        ? Math.round(Math.min(widthPixels, heightPixels) * 160f / densityDpi)
+                        : 360;
+        return formFactor(false, true, smallestDp);
+    }
+
     static int formFactor(boolean televisionMode, boolean hasTouchscreen, int smallestWidthDp) {
         if (televisionMode || !hasTouchscreen) return FORM_TV;
         return smallestWidthDp >= 600 ? FORM_TABLET : FORM_PHONE;

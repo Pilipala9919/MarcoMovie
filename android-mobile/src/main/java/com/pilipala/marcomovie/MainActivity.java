@@ -1381,12 +1381,35 @@ public final class MainActivity extends Activity {
     int usableWidth, usableHeight;
     int formFactor = TvLayoutPolicy.FORM_PHONE;
 
+    @SuppressWarnings("deprecation")
+    static void realDisplayMetrics(Context context, android.util.DisplayMetrics out) {
+        if (context == null || out == null) return;
+        try {
+            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            Display display = wm != null ? wm.getDefaultDisplay() : null;
+            if (display != null) {
+                display.getRealMetrics(out);
+            }
+        } catch (Throwable ignored) {
+        }
+        // Fallback must stay on unmodified system metrics: the Activity's own resources may
+        // already carry the createConfigurationContext density override from attachBaseContext.
+        if (out.widthPixels <= 0 || out.heightPixels <= 0 || out.densityDpi <= 0) {
+            try {
+                out.setTo(android.content.res.Resources.getSystem().getDisplayMetrics());
+            } catch (Throwable ignored) {
+            }
+        }
+        if (out.widthPixels <= 0 || out.heightPixels <= 0 || out.densityDpi <= 0) {
+            try {
+                out.setTo(context.getResources().getDisplayMetrics());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     static int detectFormFactor(Context base, int widthPixels, int heightPixels, int densityDpi) {
-        int smallestDp =
-                densityDpi > 0
-                        ? Math.round(Math.min(widthPixels, heightPixels) * 160f / densityDpi)
-                        : 360;
-        return smallestDp >= 600 ? TvLayoutPolicy.FORM_TABLET : TvLayoutPolicy.FORM_PHONE;
+        return TvLayoutPolicy.formFactorForDisplay(widthPixels, heightPixels, densityDpi);
     }
 
     boolean isTvDevice() {
@@ -1617,12 +1640,18 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void attachBaseContext(Context base) {
+        android.util.DisplayMetrics deviceMetrics = new android.util.DisplayMetrics();
+        realDisplayMetrics(base, deviceMetrics);
+        int detectedForm =
+                detectFormFactor(
+                        base,
+                        deviceMetrics.widthPixels,
+                        deviceMetrics.heightPixels,
+                        deviceMetrics.densityDpi);
         android.util.DisplayMetrics screen = new android.util.DisplayMetrics();
         ((WindowManager) base.getSystemService(Context.WINDOW_SERVICE))
                 .getDefaultDisplay()
                 .getMetrics(screen);
-        int detectedForm =
-                detectFormFactor(base, screen.widthPixels, screen.heightPixels, screen.densityDpi);
         int percent =
                 Prefs.clampMobileUiScale(
                         base.getSharedPreferences(Prefs.MOBILE_FILE, 0)
@@ -1664,7 +1693,7 @@ public final class MainActivity extends Activity {
         activeActivity = this;
         installPluginCrashGuard();
         android.util.DisplayMetrics rawScreen = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getMetrics(rawScreen);
+        realDisplayMetrics(this, rawScreen);
         formFactor =
                 detectFormFactor(
                         this, rawScreen.widthPixels, rawScreen.heightPixels, rawScreen.densityDpi);

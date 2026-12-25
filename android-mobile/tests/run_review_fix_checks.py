@@ -12,3 +12,9 @@ sources=[ROOT/'android-mobile/src/main/java/com/pilipala/marcomovie'/n for n in 
 subprocess.run([java_tool('javac'),'-encoding','UTF-8','-source','8','-target','8','-Xlint:-options','-d',str(folder),*map(str,sources),str(ROOT/'android-mobile/tests/ReviewFixChecks.java')],check=True)
 result=subprocess.run([java_tool('java'),'-cp',str(folder),'com.pilipala.marcomovie.ReviewFixChecks'],check=True,text=True,encoding='utf8',capture_output=True)
 print(result.stdout)
+main_activity = (ROOT/'android-mobile/src/main/java/com/pilipala/marcomovie/MainActivity.java').read_text(encoding='utf-8')
+if ('realDisplayMetrics(base, deviceMetrics)' not in main_activity
+        or 'realDisplayMetrics(this, rawScreen)' not in main_activity
+        or 'out.setTo(android.content.res.Resources.getSystem().getDisplayMetrics())' not in main_activity):
+    raise AssertionError('form factor detection must read real display metrics and keep an unmodified system-metrics fallback')
+print('PASS form factor detection uses real display metrics instead of window-only metrics')
