@@ -1541,6 +1541,17 @@ public class MoviePlayer {
             if (capturedOrigin != null) out.put("X-Movie-Origin", capturedOrigin);
             if (capturedHost != null) out.put("X-Movie-Host", capturedHost);
         }
+        // DLNA cast may carry a mobile app User-Agent. OkHttp adds "Accept-Encoding: gzip"
+        // when the header is absent, and some CDNs reject the mobile-UA + gzip pair as a
+        // spoofed client (connection dropped / 400), leaving the renderer buffering forever.
+        // Video streams gain nothing from compression, so declare identity explicitly.
+        for (java.util.Iterator<String> it = out.keySet().iterator(); it.hasNext(); ) {
+            String k = it.next();
+            if ("Accept-Encoding".equalsIgnoreCase(k)) {
+                it.remove();
+            }
+        }
+        out.put("Accept-Encoding", "identity");
         return out;
     }
 
