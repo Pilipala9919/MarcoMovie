@@ -413,7 +413,7 @@ public final class SpiderGatewaySettingsViewController: MarcoBaseSettingsTableCo
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 0:
-            return "开启后，订阅中的 Android JAR 类型片源将自动转发至您自建的蜘蛛网关节点执行解析。"
+            return "优先使用本地引擎和已安装的适配模块。只有仍需远程解析的 CSP 片源才会把源配置和请求参数发送到自建网关。请仅使用可信节点。"
         case 1:
             return "鉴权密钥 Token 会加密保存在 iOS 钥匙串中，不以明文暴露。"
         default:
@@ -444,7 +444,7 @@ public final class SpiderGatewaySettingsViewController: MarcoBaseSettingsTableCo
                 next.enabled = on
                 try? self.store.storage.saveSpiderGatewayConfig(next)
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.gatewayDidChange()
             }
             cell.accessibilityIdentifier = "marco.settings.spider_gateway.enabled"
             return cell
@@ -533,7 +533,7 @@ public final class SpiderGatewaySettingsViewController: MarcoBaseSettingsTableCo
                 cleared.deviceName = ""
                 try? self.store.storage.saveSpiderGatewayConfig(cleared)
                 self.tableView.reloadData()
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.gatewayDidChange()
             })
         }
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
@@ -547,9 +547,15 @@ public final class SpiderGatewaySettingsViewController: MarcoBaseSettingsTableCo
             try? self.store.storage.saveSpiderGatewayConfig(next)
             MarcoHaptics.success()
             self.tableView.reloadData()
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.gatewayDidChange()
         })
         presentAlertSafely(alert)
+    }
+
+    private func gatewayDidChange() {
+        store.cmsClient.clearDetailCache()
+        PlaybackStreamPrewarmer.shared.invalidateAll()
+        store.reloadConfig()
     }
 
     private func checkSpiderGatewayHealth() {

@@ -1000,87 +1000,18 @@ public final class DrpySourceHost: @unchecked Sendable {
 
     public func playerContent(flag: String, id: String, vipFlags: [String] = []) async throws -> JsResolvedPlayStream {
         let raw = try await invoke("play", arguments: [flag, id, vipFlags])
-        let cleaned = ConfigDecoder.stripJsonComments(raw)
-        guard let obj = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
-            return JsResolvedPlayStream(url: id)
-        }
-        let url: String = {
-            if let direct = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
-                return direct
-            }
-            if let arr = obj["url"] as? [Any] {
-                let strings = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                for idx in stride(from: 1, to: strings.count, by: 2) {
-                    let cand = strings[idx]
-                    if cand.contains("://") { return cand }
-                }
-                if let anyUrl = strings.first(where: { $0.contains("://") }) {
-                    return anyUrl
-                }
-                if let first = strings.first {
-                    return first
-                }
-            }
-            return id
-        }()
-        let rawParse = (obj["parse"] as? NSNumber)?.intValue
-            ?? (obj["parse"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            ?? 0
-        let rawJx = (obj["jx"] as? NSNumber)?.intValue
-            ?? (obj["jx"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            ?? 0
-        let parseFlag = rawParse != 0 ? rawParse : (rawJx != 0 ? 1 : 0)
-        var hdrs: [String: String] = [:]
-        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-            for (k, v) in hMap where !(v is NSNull) {
-                hdrs[k] = String(describing: v)
-            }
-        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
-                  let hData = hStr.data(using: .utf8),
-                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
-        {
-            for (k, v) in hMap where !(v is NSNull) {
-                hdrs[k] = String(describing: v)
-            }
-        }
-        let rawDanmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj)
-        let danmakuUrls: [String] = {
-            guard !rawDanmakuUrls.isEmpty else { return [] }
+        var result = JsSourceHost.parsePlayerContentResponse(raw, fallbackUrl: id)
+        if !result.danmakuUrls.isEmpty {
             stateLock.lock()
             let activeProxyBase = proxyBaseUrl
             stateLock.unlock()
-            return DanmuService.expandProxySchemeDanmakuCandidates(
-                rawDanmakuUrls,
+            result.danmakuUrls = DanmuService.expandProxySchemeDanmakuCandidates(
+                result.danmakuUrls,
                 proxyBaseURL: activeProxyBase
             )
-        }()
-        let danmaku = danmakuUrls.first ?? ""
-        let format = ((obj["format"] ?? obj["mime"] ?? obj["type"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let playUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        var subs: [[String: String]] = []
-        if let rawSubs = obj["subs"] as? [[String: Any]] {
-            for sub in rawSubs {
-                var entry: [String: String] = [:]
-                for (k, v) in sub where !(v is NSNull) {
-                    let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty { entry[k] = s }
-                }
-                if entry["url"] != nil {
-                    subs.append(entry)
-                }
-            }
+            result.danmaku = result.danmakuUrls.first ?? ""
         }
-        return JsResolvedPlayStream(
-            url: url,
-            headers: hdrs,
-            parse: parseFlag,
-            jx: rawJx,
-            danmaku: danmaku,
-            danmakuUrls: danmakuUrls,
-            subs: subs,
-            format: format,
-            playUrl: playUrl
-        )
+        return result
     }
 
     public func proxyContent(params: [String: String]) async throws -> String {

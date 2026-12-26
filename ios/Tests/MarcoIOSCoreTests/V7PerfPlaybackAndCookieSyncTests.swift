@@ -423,23 +423,21 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
     private func waitForCachedPlayback(
         in prewarmer: PlaybackStreamPrewarmer,
-        siteKey: String,
-        lineId: String,
-        episodeUrl: String,
+        site: CmsSite,
+        line: CmsLine,
+        episode: CmsEpisode,
         timeoutSeconds: TimeInterval = 2.0
     ) async -> ResolvedPlayback? {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             if let cached = prewarmer.cachedPlayback(
-                siteKey: siteKey,
-                lineId: lineId,
-                episodeUrl: episodeUrl
+                site: site, line: line, episode: episode
             ) {
                 return cached
             }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        return prewarmer.cachedPlayback(siteKey: siteKey, lineId: lineId, episodeUrl: episodeUrl)
+        return prewarmer.cachedPlayback(site: site, line: line, episode: episode)
     }
 
     #if canImport(CoreGraphics) && canImport(ImageIO)
@@ -564,22 +562,38 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
         let peek1Opt = await waitForCachedPlayback(
             in: prewarmer,
-            siteKey: hlsSite.key,
-            lineId: line1.id,
-            episodeUrl: ep1.url
+            site: hlsSite, line: line1, episode: ep1
         )
         let peek1 = try XCTUnwrap(peek1Opt, "Prewarmed HLS stream should populate cache")
         let sid1 = try XCTUnwrap(peek1.headerProxySessionId, "Expected live headerProxySessionId")
         XCTAssertTrue(headerProxy.hasActiveSession(sid1))
         XCTAssertEqual(prewarmer.cachedEntryCount(), 1)
 
-        let taken1Opt = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line1.id,
-            episodeUrl: ep1.url,
-            timeoutSeconds: 1.0,
-            headerProxy: headerProxy
-        )
+        // A cancelled screen must not steal a ready single-owner lease.
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await prewarmer.takeOrAwaitPrewarmed(
+                site: hlsSite, line: line1, episode: ep1, timeoutSeconds: 1, headerProxy: headerProxy
+            )
+        }
+        let cancelledResult = await cancelled.value
+        XCTAssertNil(cancelledResult)
+        let winners = await withTaskGroup(of: ResolvedPlayback?.self) { group in
+            for _ in 0..<32 {
+                group.addTask {
+                    await prewarmer.takeOrAwaitPrewarmed(
+                        site: hlsSite, line: line1, episode: ep1, timeoutSeconds: 1, headerProxy: headerProxy
+                    )
+                }
+            }
+            var results: [ResolvedPlayback] = []
+            for await value in group {
+                if let value { results.append(value) }
+            }
+            return results
+        }
+        XCTAssertEqual(winners.count, 1)
+        let taken1Opt = winners.first
         let taken1 = try XCTUnwrap(taken1Opt)
         XCTAssertEqual(taken1.headerProxySessionId, sid1)
         XCTAssertTrue(taken1.isProxied)
@@ -587,9 +601,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(headerProxy.hasActiveSession(sid1), "Handed-off session must remain active for the caller")
 
         let secondTake1 = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line1.id,
-            episodeUrl: ep1.url,
+            site: hlsSite, line: line1, episode: ep1,
             timeoutSeconds: 0.2,
             headerProxy: headerProxy
         )
@@ -610,9 +622,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
         let peek2Opt = await waitForCachedPlayback(
             in: prewarmer,
-            siteKey: hlsSite.key,
-            lineId: line2.id,
-            episodeUrl: ep2.url
+            site: hlsSite, line: line2, episode: ep2
         )
         let peek2 = try XCTUnwrap(peek2Opt)
         let sid2 = try XCTUnwrap(peek2.headerProxySessionId)
@@ -623,9 +633,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertFalse(headerProxy.hasActiveSession(sid2))
 
         let deadHeaderResult = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line2.id,
-            episodeUrl: ep2.url,
+            site: hlsSite, line: line2, episode: ep2,
             timeoutSeconds: 0.5,
             headerProxy: headerProxy
         )
@@ -646,9 +654,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
 
         let peek3DeadOpt = await waitForCachedPlayback(
             in: prewarmer,
-            siteKey: hlsSite.key,
-            lineId: line3Dead.id,
-            episodeUrl: ep3Dead.url
+            site: hlsSite, line: line3Dead, episode: ep3Dead
         )
         let peek3Dead = try XCTUnwrap(peek3DeadOpt)
         let ridDead = try XCTUnwrap(peek3Dead.rangeProxyResourceId, "Expected live rangeProxyResourceId")
@@ -657,9 +663,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertFalse(rangeProxy.hasActiveResource(ridDead))
 
         let deadRangeResult = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line3Dead.id,
-            episodeUrl: ep3Dead.url,
+            site: hlsSite, line: line3Dead, episode: ep3Dead,
             timeoutSeconds: 0.5,
             rangeProxy: rangeProxy
         )
@@ -678,25 +682,19 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         )
         let peek3LiveOpt = await waitForCachedPlayback(
             in: prewarmer,
-            siteKey: hlsSite.key,
-            lineId: line3Live.id,
-            episodeUrl: ep3Live.url
+            site: hlsSite, line: line3Live, episode: ep3Live
         )
         let peek3Live = try XCTUnwrap(peek3LiveOpt)
         let ridLive = try XCTUnwrap(peek3Live.rangeProxyResourceId)
         let takenRangeOpt = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line3Live.id,
-            episodeUrl: ep3Live.url,
+            site: hlsSite, line: line3Live, episode: ep3Live,
             timeoutSeconds: 0.5,
             rangeProxy: rangeProxy
         )
         let takenRange = try XCTUnwrap(takenRangeOpt)
         XCTAssertEqual(takenRange.rangeProxyResourceId, ridLive)
         let secondTakeRange = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: hlsSite.key,
-            lineId: line3Live.id,
-            episodeUrl: ep3Live.url,
+            site: hlsSite, line: line3Live, episode: ep3Live,
             timeoutSeconds: 0.2,
             rangeProxy: rangeProxy
         )
@@ -721,9 +719,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         )
 
         let directFirstOpt = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: directSite.key,
-            lineId: lineDirect.id,
-            episodeUrl: epDirect.url,
+            site: directSite, line: lineDirect, episode: epDirect,
             timeoutSeconds: 1.0
         )
         let directFirst = try XCTUnwrap(directFirstOpt)
@@ -734,9 +730,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertEqual(prewarmer.cachedEntryCount(), 1)
 
         let directSecondOpt = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: directSite.key,
-            lineId: lineDirect.id,
-            episodeUrl: epDirect.url,
+            site: directSite, line: lineDirect, episode: epDirect,
             timeoutSeconds: 0.5
         )
         let directSecond = try XCTUnwrap(directSecondOpt)

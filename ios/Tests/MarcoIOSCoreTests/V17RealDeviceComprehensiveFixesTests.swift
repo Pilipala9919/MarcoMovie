@@ -1437,9 +1437,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             storage: emptyStorage
         )
         let skippedNetdisk = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: quarkPrewarmSite.key,
-            lineId: netdiskLine.id,
-            episodeUrl: netdiskEpisode.url,
+            site: quarkPrewarmSite, line: netdiskLine, episode: netdiskEpisode,
             timeoutSeconds: 1.0
         )
         XCTAssertNil(skippedNetdisk)
@@ -1468,9 +1466,7 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             storage: emptyStorage
         )
         let prewarmed = await prewarmer.takeOrAwaitPrewarmed(
-            siteKey: failingDirectSite.key,
-            lineId: failingDirectLine.id,
-            episodeUrl: failingDirectEpisode.url,
+            site: failingDirectSite, line: failingDirectLine, episode: failingDirectEpisode,
             timeoutSeconds: 2.0
         )
         XCTAssertNil(prewarmed, "Failing background prewarm must swallow error and resolve to nil")

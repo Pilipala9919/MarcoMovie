@@ -205,6 +205,16 @@ public struct CrossSiteRaceResult: Sendable {
     }
 }
 
+private struct DetailCacheKey: Hashable, Sendable {
+    let site: CmsSite
+    let videoId: String
+}
+
+private struct ShareCacheKey: Hashable {
+    let site: CmsSite?
+    let url: String
+}
+
 private struct CachedDetailEntry: Sendable {
     let video: CmsVideo
     let storedAt: Date
@@ -236,7 +246,6 @@ public final class CmsClient: @unchecked Sendable {
     public static let catpawInstallTimeoutSeconds: TimeInterval = 65.0
 
     private static let detailCacheTTL: TimeInterval = 300.0
-    private static let detailEmptyCacheTTL: TimeInterval = 120.0
     private static let detailCacheLimit = 48
     private static let maxExpandedSharesPerDetail = 10
     private static let maxShareExpansionConcurrency = 4
@@ -262,18 +271,16 @@ public final class CmsClient: @unchecked Sendable {
     private let netdiskSearchSource: NetdiskSearchSource
     private let htmlFallbackSource: MacCmsHtmlFallbackSource
     private let jarFallbackLock = NSLock()
-    private var jarFallbackRouteBySite: [String: CachedJarFallbackRoute] = [:]
+    private var jarFallbackRouteBySite: [CmsSite: CachedJarFallbackRoute] = [:]
     private let jsHostLock = NSLock()
-    private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
-    private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
-    private var inFlightScriptHostTasks: [String: (extFingerprint: String, token: UUID, task: Task<ScriptHost, Error>)] = [:]
-    private var pythonSourceBySiteKey: [String: String] = [:]
+    private var jsHostsBySite: [CmsSite: JsSourceHost] = [:]
+    private var drpyHostsBySite: [CmsSite: DrpySourceHost] = [:]
+    private var inFlightScriptHostTasks: [CmsSite: (token: UUID, task: Task<ScriptHost, Error>)] = [:]
+    private var pythonSourceBySite: [CmsSite: String] = [:]
     private let detailCacheLock = NSLock()
-    private var detailCache: [String: CachedDetailEntry] = [:]
-    private var detailCacheOrder: [String] = []
-    private var detailEmptyCache: [String: Date] = [:]
-    private var detailPendingRetryCache: [String: Date] = [:]
-    private var detailShareEpisodeCache: [String: [CmsEpisode]] = [:]
+    private var detailCache: [DetailCacheKey: CachedDetailEntry] = [:]
+    private var detailCacheOrder: [DetailCacheKey] = []
+    private var detailShareEpisodeCache: [ShareCacheKey: (episodes: [CmsEpisode], storedAt: Date)] = [:]
     private let snifferLock = NSLock()
     private var webSniffer: WebSnifferCallback?
     private let isoLeaseLock = NSLock()
@@ -392,8 +399,8 @@ public final class CmsClient: @unchecked Sendable {
     /// without evicting or destroying the live QuickJS runtime.
     public func cancelInFlightScriptOperationsAndRotateSessions() {
         jsHostLock.lock()
-        let jsHosts = Array(jsHostsBySiteKey.values)
-        let drpyHosts = Array(drpyHostsBySiteKey.values)
+        let jsHosts = Array(jsHostsBySite.values)
+        let drpyHosts = Array(drpyHostsBySite.values)
         let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
         jsHostLock.unlock()
 
@@ -411,14 +418,32 @@ public final class CmsClient: @unchecked Sendable {
     /// Immediately aborts active QuickJS / DRPY hosts & in-flight script host tasks
     /// without blocking the caller, optionally resetting CatPaw & Python runtime pools.
     public func abortInFlightScriptHosts(resetRuntimePools: Bool = false) {
+        abortScriptHosts(matching: { _ in true }, resetRuntimePools: resetRuntimePools)
+    }
+
+    /// A switch in the home tab must not tear down unrelated player proxies
+    /// or stop parallel detail and search tasks in other subscriptions.
+    public func abortScriptHosts(for site: CmsSite) {
+        abortScriptHosts(matching: {
+            $0.subscriptionId == site.subscriptionId && $0.key == site.key
+        })
+    }
+
+    public func abortScriptHosts(subscriptionId: String) {
+        guard !subscriptionId.isEmpty else { return }
+        abortScriptHosts(matching: { $0.subscriptionId == subscriptionId })
+    }
+
+    private func abortScriptHosts(matching matches: (CmsSite) -> Bool, resetRuntimePools: Bool = false) {
         jsHostLock.lock()
-        let jsHosts = Array(jsHostsBySiteKey.values)
-        let drpyHosts = Array(drpyHostsBySiteKey.values)
-        let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
-        jsHostsBySiteKey.removeAll()
-        drpyHostsBySiteKey.removeAll()
-        inFlightScriptHostTasks.removeAll()
-        pythonSourceBySiteKey.removeAll()
+        let jsHosts = jsHostsBySite.keys.filter(matches).compactMap { jsHostsBySite.removeValue(forKey: $0) }
+        let drpyHosts = drpyHostsBySite.keys.filter(matches).compactMap { drpyHostsBySite.removeValue(forKey: $0) }
+        let inFlightTasks = inFlightScriptHostTasks.keys.filter(matches).compactMap {
+            inFlightScriptHostTasks.removeValue(forKey: $0)?.task
+        }
+        for site in pythonSourceBySite.keys.filter(matches) {
+            pythonSourceBySite.removeValue(forKey: site)
+        }
         jsHostLock.unlock()
 
         for task in inFlightTasks {
@@ -468,8 +493,6 @@ public final class CmsClient: @unchecked Sendable {
         detailCacheLock.lock()
         detailCache.removeAll()
         detailCacheOrder.removeAll()
-        detailEmptyCache.removeAll()
-        detailPendingRetryCache.removeAll()
         detailShareEpisodeCache.removeAll()
         detailCacheLock.unlock()
     }
@@ -483,34 +506,7 @@ public final class CmsClient: @unchecked Sendable {
         jarFallbackRouteBySite.removeAll()
         jarFallbackLock.unlock()
 
-        jsHostLock.lock()
-        let jsHosts = Array(jsHostsBySiteKey.values)
-        let drpyHosts = Array(drpyHostsBySiteKey.values)
-        let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
-        jsHostsBySiteKey.removeAll()
-        drpyHostsBySiteKey.removeAll()
-        inFlightScriptHostTasks.removeAll()
-        pythonSourceBySiteKey.removeAll()
-        jsHostLock.unlock()
-
-        for task in inFlightTasks {
-            task.cancel()
-        }
-        for host in jsHosts {
-            host.signalImmediateAbort()
-        }
-        for host in drpyHosts {
-            host.signalImmediateAbort()
-        }
-        DispatchQueue.global(qos: .utility).async {
-            for host in jsHosts {
-                host.close()
-            }
-            for host in drpyHosts {
-                host.close()
-            }
-            JsSourceHost.closeAll()
-        }
+        abortInFlightScriptHosts()
         let activePythonHost = self.pythonHost
         Task.detached(priority: .utility) {
             await activePythonHost.closeAll()
@@ -521,12 +517,12 @@ public final class CmsClient: @unchecked Sendable {
         CspRuleEngines.clearCacheForTesting()
     }
 
-    public func peekFreshCachedDetail(siteKey: String, videoId: String) -> CmsVideo? {
-        let key = "\(siteKey)|\(videoId)"
+    private func cachedDetail(site: CmsSite, videoId: String, forceRefresh: Bool) -> CmsVideo? {
+        let key = DetailCacheKey(site: site, videoId: videoId)
         detailCacheLock.lock()
         defer { detailCacheLock.unlock() }
         guard let entry = detailCache[key] else { return nil }
-        if Date().timeIntervalSince(entry.storedAt) > Self.detailCacheTTL {
+        if forceRefresh || Date().timeIntervalSince(entry.storedAt) > Self.detailCacheTTL {
             detailCache.removeValue(forKey: key)
             detailCacheOrder.removeAll { $0 == key }
             return nil
@@ -534,44 +530,13 @@ public final class CmsClient: @unchecked Sendable {
         return entry.video
     }
 
-    public func hasAuthoritativeEmptyDetail(siteKey: String, videoId: String) -> Bool {
-        let key = "\(siteKey)|\(videoId)"
-        detailCacheLock.lock()
-        defer { detailCacheLock.unlock() }
-        guard let ts = detailEmptyCache[key] else { return false }
-        if Date().timeIntervalSince(ts) > Self.detailEmptyCacheTTL {
-            detailEmptyCache.removeValue(forKey: key)
-            return false
-        }
-        return true
-    }
-
-    public func hasPendingDetailRetry(siteKey: String, videoId: String) -> Bool {
-        let key = "\(siteKey)|\(videoId)"
-        detailCacheLock.lock()
-        defer { detailCacheLock.unlock() }
-        guard let ts = detailPendingRetryCache[key] else { return false }
-        if Date().timeIntervalSince(ts) > Self.detailCacheTTL {
-            detailPendingRetryCache.removeValue(forKey: key)
-            return false
-        }
-        return true
-    }
-
-    private func storeDetailCache(siteKey: String, videoId: String, video: CmsVideo, hadTransientShareError: Bool) {
-        let key = "\(siteKey)|\(videoId)"
+    private func storeDetailCache(site: CmsSite, videoId: String, video: CmsVideo, hadTransientShareError: Bool) {
+        // A partial expansion must not replace a completed stage-two callback.
+        // Empty or failed responses must be retryable on the next open.
+        guard !hadTransientShareError, !video.lines.isEmpty else { return }
+        let key = DetailCacheKey(site: site, videoId: videoId)
         let now = Date()
         detailCacheLock.lock()
-        if video.lines.isEmpty && !hadTransientShareError {
-            detailEmptyCache[key] = now
-        } else {
-            detailEmptyCache.removeValue(forKey: key)
-        }
-        if hadTransientShareError {
-            detailPendingRetryCache[key] = now
-        } else {
-            detailPendingRetryCache.removeValue(forKey: key)
-        }
         detailCache[key] = CachedDetailEntry(video: video, storedAt: now)
         detailCacheOrder.removeAll { $0 == key }
         detailCacheOrder.append(key)
@@ -2912,8 +2877,7 @@ public final class CmsClient: @unchecked Sendable {
 
             if let fallbackPayload = jarFallbackPayload {
                 payload = fallbackPayload
-            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
-                let gwConfig = storage.spiderGatewayConfig()
+            } else if let gwConfig = storage?.spiderGatewayConfig(), SpiderPluginRegistry.canForward(site, using: gwConfig) {
                 let raw = try await gatewayClient.invoke(
                     config: gwConfig,
                     site: site,
@@ -3199,9 +3163,9 @@ public final class CmsClient: @unchecked Sendable {
                 jarFallbackError = error
             }
         }
-        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+        if let gwConfig = storage?.spiderGatewayConfig(), SpiderPluginRegistry.canForward(site, using: gwConfig) {
             let raw = try await gatewayClient.invoke(
-                config: storage.spiderGatewayConfig(),
+                config: gwConfig,
                 site: site,
                 action: "category",
                 params: ["tid": categoryId, "pg": max(1, page), "filter": true, "extend": filters]
@@ -3301,7 +3265,7 @@ public final class CmsClient: @unchecked Sendable {
                     single = mergeVideoFallback(primary: single, fallback: fallback)
                 }
                 if Self.hasUsablePlayableEpisode(in: single.lines) {
-                    let (expanded, _) = await expandMmShareLines(single, storage: storage)
+                    let (expanded, _) = await expandMmShareLines(single, storage: storage, site: site)
                     return .playableVideo(sortDetailLines(expanded, storage: storage))
                 }
                 if single.isBrowsableFolderItem || single.id != trimmedId {
@@ -3315,7 +3279,7 @@ public final class CmsClient: @unchecked Sendable {
         if let directLine = Self.synthesizeDirectCloudShareLine(from: fallback) {
             var recovered = fallback
             recovered.lines = [directLine]
-            let (expanded, _) = await expandMmShareLines(recovered, storage: storage)
+            let (expanded, _) = await expandMmShareLines(recovered, storage: storage, site: site)
             return .playableVideo(sortDetailLines(expanded, storage: storage))
         }
 
@@ -3386,9 +3350,8 @@ public final class CmsClient: @unchecked Sendable {
         forceRefresh: Bool = false
     ) async throws -> CmsVideo {
         let site = await materializeEffectiveSite(rawSite, storage: storage)
-        if !forceRefresh, !video.id.isEmpty,
-           let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
-           !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
+        if !video.id.isEmpty,
+           let cached = cachedDetail(site: site, videoId: video.id, forceRefresh: forceRefresh)
         {
             return sortDetailLines(cached, storage: storage)
         }
@@ -3418,10 +3381,10 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         // Unified 11-drive cloud-share expansion pipeline across ALL engines!
-        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage)
+        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage, site: site)
         let sorted = sortDetailLines(expanded, storage: storage)
         if !video.id.isEmpty {
-            storeDetailCache(siteKey: site.key, videoId: video.id, video: sorted, hadTransientShareError: hadTransientShareError)
+            storeDetailCache(site: site, videoId: video.id, video: sorted, hadTransientShareError: hadTransientShareError)
         }
         return sorted
     }
@@ -3438,9 +3401,8 @@ public final class CmsClient: @unchecked Sendable {
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async throws -> CmsVideo {
         let site = await materializeEffectiveSite(rawSite, storage: storage)
-        if !forceRefresh, !video.id.isEmpty,
-           let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
-           !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
+        if !video.id.isEmpty,
+           let cached = cachedDetail(site: site, videoId: video.id, forceRefresh: forceRefresh)
         {
             return sortDetailLines(cached, storage: storage)
         }
@@ -3469,25 +3431,25 @@ public final class CmsClient: @unchecked Sendable {
             return detailed
         }
 
-        let siteKey = site.key
         let videoId = video.id
-        let wrappedOnRemaining: (@Sendable (CmsVideo) -> Void)? = onRemainingExpanded.map { callback in
-            { [weak self] mergedVideo in
+        let wrappedOnRemaining: (@Sendable (CmsVideo, Bool) -> Void)? = onRemainingExpanded.map { callback in
+            { [weak self] mergedVideo, transient in
                 if let self = self, !videoId.isEmpty {
                     self.storeDetailCache(
-                        siteKey: siteKey,
+                        site: site,
                         videoId: videoId,
                         video: mergedVideo,
-                        hadTransientShareError: false
+                        hadTransientShareError: transient
                     )
                 }
                 callback(mergedVideo)
             }
         }
 
-        let stage1 = await expandMmShareLinesTwoStage(
+        let stage1 = await expandSharesInStages(
             detailed,
             storage: storage,
+            site: site,
             primaryLimit: primaryLimit,
             stage1TimeoutSeconds: stage1TimeoutSeconds,
             onRemainingExpanded: wrappedOnRemaining
@@ -3496,7 +3458,7 @@ public final class CmsClient: @unchecked Sendable {
         if !videoId.isEmpty {
             let pendingFull = stage1.hadTransientError || stage1.remainingShareCount > 0
             storeDetailCache(
-                siteKey: siteKey,
+                site: site,
                 videoId: videoId,
                 video: sortedStage1,
                 hadTransientShareError: pendingFull
@@ -3839,9 +3801,9 @@ public final class CmsClient: @unchecked Sendable {
 
             if let fallbackDetail = jarFallbackDetail {
                 detailed = mergeVideoFallback(primary: fallbackDetail, fallback: video)
-            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+            } else if let gwConfig = storage?.spiderGatewayConfig(), SpiderPluginRegistry.canForward(site, using: gwConfig) {
                 let raw = try await gatewayClient.invoke(
-                    config: storage.spiderGatewayConfig(),
+                    config: gwConfig,
                     site: site,
                     action: "detail",
                     params: ["ids": [video.id]]
@@ -4021,6 +3983,7 @@ public final class CmsClient: @unchecked Sendable {
     private func expandShareTargetsBatch(
         _ targets: [PrioritizedShareTarget],
         storage: IOSStorageManager?,
+        site: CmsSite?,
         maxConcurrency: Int,
         timeoutSeconds: TimeInterval
     ) async -> ShareExpansionBatchResult {
@@ -4121,7 +4084,12 @@ public final class CmsClient: @unchecked Sendable {
                 case .expanded(let url, let episodes, let shareWarnings):
                     expandedByUrl[url] = episodes
                     detailCacheLock.lock()
-                    detailShareEpisodeCache[url] = episodes
+                    let key = ShareCacheKey(site: site, url: url)
+                    detailShareEpisodeCache[key] = (episodes, Date())
+                    if detailShareEpisodeCache.count > Self.detailCacheLimit,
+                       let oldest = detailShareEpisodeCache.min(by: { $0.value.storedAt < $1.value.storedAt }) {
+                        detailShareEpisodeCache.removeValue(forKey: oldest.key)
+                    }
                     detailCacheLock.unlock()
                     for w in shareWarnings where !w.isEmpty && !successWarnings.contains(w) {
                         successWarnings.append(w)
@@ -4133,7 +4101,9 @@ public final class CmsClient: @unchecked Sendable {
                 case .transientError(let url, let reason):
                     hadTransient = true
                     detailCacheLock.lock()
-                    let previous = detailShareEpisodeCache[url]
+                    let previous = detailShareEpisodeCache[ShareCacheKey(site: site, url: url)].flatMap { entry in
+                        Date().timeIntervalSince(entry.storedAt) <= Self.detailCacheTTL ? entry.episodes : nil
+                    }
                     detailCacheLock.unlock()
                     if let previous = previous, !previous.isEmpty {
                         expandedByUrl[url] = previous
@@ -4224,7 +4194,8 @@ public final class CmsClient: @unchecked Sendable {
     /// concurrently into full multi-episode `CmsEpisode` lists, sorted by `netdiskDriveOrder`.
     public func expandMmShareLines(
         _ video: CmsVideo,
-        storage: IOSStorageManager? = nil
+        storage: IOSStorageManager? = nil,
+        site: CmsSite? = nil
     ) async -> (video: CmsVideo, hadTransientError: Bool) {
         let cappedShares = collectPrioritizedShareTargets(from: video, storage: storage)
         guard !cappedShares.isEmpty else {
@@ -4234,6 +4205,7 @@ public final class CmsClient: @unchecked Sendable {
         let batch = await expandShareTargetsBatch(
             cappedShares,
             storage: storage,
+            site: site,
             maxConcurrency: Self.maxShareExpansionConcurrency,
             timeoutSeconds: Self.shareExpansionTimeoutSeconds
         )
@@ -4245,7 +4217,9 @@ public final class CmsClient: @unchecked Sendable {
             extraWarnings: effectiveWarnings,
             fallbackToOriginalWhenEmpty: batch.hadTransientError
         )
-        let effectiveTransient = hasValidExpanded ? false : batch.hadTransientError
+        // A usable partial result can be shown immediately, but a detail fetch
+        // must not cache that result as a complete list of lines.
+        let effectiveTransient = (site == nil && hasValidExpanded) ? false : batch.hadTransientError
         return (updated, effectiveTransient)
     }
 
@@ -4257,9 +4231,26 @@ public final class CmsClient: @unchecked Sendable {
     public func expandMmShareLinesTwoStage(
         _ video: CmsVideo,
         storage: IOSStorageManager? = nil,
+        site: CmsSite? = nil,
         primaryLimit: Int = 2,
         stage1TimeoutSeconds: TimeInterval = 3.2,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
+    ) async -> (video: CmsVideo, remainingShareCount: Int, hadTransientError: Bool) {
+        await expandSharesInStages(
+            video, storage: storage, site: site, primaryLimit: primaryLimit, stage1TimeoutSeconds: stage1TimeoutSeconds,
+            onRemainingExpanded: onRemainingExpanded.map { callback in
+                { @Sendable merged, _ in callback(merged) }
+            }
+        )
+    }
+
+    private func expandSharesInStages(
+        _ video: CmsVideo,
+        storage: IOSStorageManager? = nil,
+        site: CmsSite? = nil,
+        primaryLimit: Int = 2,
+        stage1TimeoutSeconds: TimeInterval = 3.2,
+        onRemainingExpanded: (@Sendable (CmsVideo, Bool) -> Void)? = nil
     ) async -> (video: CmsVideo, remainingShareCount: Int, hadTransientError: Bool) {
         let prioritizedShares = collectPrioritizedShareTargets(from: video, storage: storage)
         guard !prioritizedShares.isEmpty else {
@@ -4274,6 +4265,7 @@ public final class CmsClient: @unchecked Sendable {
         let stage1Batch = await expandShareTargetsBatch(
             stage1Shares,
             storage: storage,
+            site: site,
             maxConcurrency: stage1Concurrency,
             timeoutSeconds: stage1TimeoutSeconds
         )
@@ -4310,6 +4302,7 @@ public final class CmsClient: @unchecked Sendable {
                 let stage2Batch = await self.expandShareTargetsBatch(
                     stage2Shares,
                     storage: storage,
+                    site: site,
                     maxConcurrency: Self.maxShareExpansionConcurrency,
                     timeoutSeconds: 15.0
                 )
@@ -4337,12 +4330,11 @@ public final class CmsClient: @unchecked Sendable {
                     fallbackToOriginalWhenEmpty: anyTransient
                 )
                 let sortedMerged = self.sortDetailLines(mergedVideo, storage: storage)
-                onRemaining(sortedMerged)
+                onRemaining(sortedMerged, anyTransient)
             }
         }
 
-        let stage1EffectiveTransient = stage1HasValid ? false : stage1Batch.hadTransientError
-        return (sortedStage1, stage2Shares.count, stage1EffectiveTransient)
+        return (sortedStage1, stage2Shares.count, stage1Batch.hadTransientError)
     }
 
     private func sortDetailLines(_ video: CmsVideo, storage: IOSStorageManager?) -> CmsVideo {
@@ -5353,9 +5345,9 @@ public final class CmsClient: @unchecked Sendable {
                 jarFallbackError = error
             }
         }
-        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+        if let gwConfig = storage?.spiderGatewayConfig(), SpiderPluginRegistry.canForward(site, using: gwConfig) {
             let raw = try await gatewayClient.invoke(
-                config: storage.spiderGatewayConfig(),
+                config: gwConfig,
                 site: site,
                 action: "search",
                 params: ["key": trimmed, "quick": false, "pg": max(1, page)]
@@ -5759,6 +5751,23 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        func absorbPlayerResponse(_ response: [String: Any]) -> String? {
+            let obj = SpiderPlaybackPayload.unpack(response)
+            if Self.indicatesParseOrJx(obj) { forceParseOrSniff = true }
+            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, LiveCatalogParser.headers(from: obj)])
+            if let prefix = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !prefix.isEmpty {
+                spiderPlayUrl = prefix
+            }
+            absorbSpiderSubs(SpiderPlaybackPayload.subtitles(obj))
+            absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
+            if let format = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String,
+               !format.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                spiderContainerHint = format.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return Self.extractPlayUrl(from: obj)
+        }
+
         // Fast-path: Marco-native netdisk URIs (mmwogg://, mmcloud://, mmquark://, mmali://, mmuc://, mmbaidu://, mmshare://, etc.)
         // must bypass third-party spider /play hosts and resolve directly via native netdisk clients.
         if Self.isMarcoNativeNetdiskUri(urlStr) {
@@ -5870,34 +5879,7 @@ public final class CmsClient: @unchecked Sendable {
                         if let data = raw.data(using: .utf8),
                            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                         {
-                            returnedUrl = Self.extractPlayUrl(from: obj)
-                            if Self.indicatesParseOrJx(obj) {
-                                forceParseOrSniff = true
-                            }
-                            let extra = Self.extractHeaderMap(from: obj)
-                            if !extra.isEmpty {
-                                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
-                            }
-                            if let pUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !pUrl.isEmpty
-                            {
-                                spiderPlayUrl = pUrl
-                            }
-                            if let rawSubs = obj["subs"] as? [[String: Any]] {
-                                let normalizedSubs = rawSubs.map { entry -> [String: String] in
-                                    var out: [String: String] = [:]
-                                    for (k, v) in entry where !(v is NSNull) {
-                                        out[k] = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
-                                    }
-                                    return out
-                                }
-                                absorbSpiderSubs(normalizedSubs)
-                            }
-                            absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
-                            if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
-                                let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
-                            }
+                            returnedUrl = absorbPlayerResponse(obj)
                         } else {
                             let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                             let lowerRaw = trimmedRaw.lowercased()
@@ -6267,34 +6249,7 @@ public final class CmsClient: @unchecked Sendable {
                 if let data = cleaned.data(using: .utf8),
                    let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 {
-                    let returnedUrl = Self.extractPlayUrl(from: obj)
-                    if Self.indicatesParseOrJx(obj) {
-                        forceParseOrSniff = true
-                    }
-                    let extra = Self.extractHeaderMap(from: obj)
-                    if !extra.isEmpty {
-                        mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
-                    }
-                    if let pUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !pUrl.isEmpty
-                    {
-                        spiderPlayUrl = pUrl
-                    }
-                    if let rawSubs = obj["subs"] as? [[String: Any]] {
-                        let normalizedSubs = rawSubs.map { entry -> [String: String] in
-                            var out: [String: String] = [:]
-                            for (k, v) in entry where !(v is NSNull) {
-                                out[k] = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            return out
-                        }
-                        absorbSpiderSubs(normalizedSubs)
-                    }
-                    absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
-                    if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
-                        let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
-                    }
+                    let returnedUrl = absorbPlayerResponse(obj)
                     if let candidate = returnedUrl, !Self.isEmptyOrPlaceholderPlayUrl(candidate) {
                         urlStr = candidate
                     }
@@ -6323,10 +6278,11 @@ public final class CmsClient: @unchecked Sendable {
                 urlStr = fallbackResolved.url
                 mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
                 absorbSpiderDanmaku(fallbackResolved.danmakuUrls)
-            } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+            } else if !episode.isDirectPlayable, let gwConfig = storage?.spiderGatewayConfig(),
+                      SpiderPluginRegistry.canForward(site, using: gwConfig) {
                 do {
                     let raw = try await gatewayClient.invoke(
-                        config: storage.spiderGatewayConfig(),
+                        config: gwConfig,
                         site: site,
                         action: "play",
                         params: ["flag": effectiveFlag, "id": urlStr]
@@ -6335,34 +6291,7 @@ public final class CmsClient: @unchecked Sendable {
                     if let data = raw.data(using: .utf8),
                        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                     {
-                        returnedUrl = Self.extractPlayUrl(from: obj)
-                        if Self.indicatesParseOrJx(obj) {
-                            forceParseOrSniff = true
-                        }
-                        let extra = Self.extractHeaderMap(from: obj)
-                        if !extra.isEmpty {
-                            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
-                        }
-                        if let pUrl = (obj["playUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !pUrl.isEmpty
-                        {
-                            spiderPlayUrl = pUrl
-                        }
-                        if let rawSubs = obj["subs"] as? [[String: Any]] {
-                            let normalizedSubs = rawSubs.map { entry -> [String: String] in
-                                var out: [String: String] = [:]
-                                for (k, v) in entry where !(v is NSNull) {
-                                    out[k] = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
-                                }
-                                return out
-                            }
-                            absorbSpiderSubs(normalizedSubs)
-                        }
-                        absorbSpiderDanmaku(DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: site.api))
-                        if let fmt = (obj["format"] ?? obj["mime"] ?? obj["type"]) as? String {
-                            let cleanFmt = fmt.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !cleanFmt.isEmpty { spiderContainerHint = cleanFmt }
-                        }
+                        returnedUrl = absorbPlayerResponse(obj)
                     }
                     let needsNetdiskFallback = returnedUrl.map {
                         Self.isEmptyOrPlaceholderPlayUrl($0) || NetdiskShareResolver.isSharePageOrCustomScheme($0)
@@ -6978,32 +6907,12 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     public static func extractPlayUrl(from obj: [String: Any]) -> String? {
-        if let str = obj["url"] as? String {
+        let value = SpiderPlaybackPayload.unpack(obj)["url"]
+        if let str = value as? String {
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return isEmptyOrPlaceholderPlayUrl(trimmed) ? nil : trimmed
         }
-        if let arr = obj["url"] as? [Any], !arr.isEmpty {
-            let items = arr.map { item -> String in
-                if item is NSNull { return "" }
-                return String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            var candidates: [String] = []
-            if items.count >= 2 && items.count % 2 == 0 {
-                var idx = 0
-                while idx + 1 < items.count {
-                    let candidate = items[idx + 1]
-                    if !candidate.isEmpty { candidates.append(candidate) }
-                    idx += 2
-                }
-            } else {
-                candidates = items.filter { !$0.isEmpty }
-            }
-            if let valid = candidates.first(where: { !isEmptyOrPlaceholderPlayUrl($0) }) {
-                return valid
-            }
-            return candidates.first
-        }
-        return nil
+        return SpiderPlaybackPayload.qualities(value).first?.url
     }
 
     public static func isEmptyOrPlaceholderPlayUrl(_ raw: String) -> Bool {
@@ -7947,19 +7856,6 @@ public final class CmsClient: @unchecked Sendable {
         return rawParse != 0 || rawJx != 0
     }
 
-    private static func extractHeaderMap(from obj: [String: Any]) -> [String: String] {
-        var extra: [String: String] = [:]
-        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-            for (k, v) in hMap where !(v is NSNull) { extra[k] = String(describing: v) }
-        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
-                  let hData = hStr.data(using: .utf8),
-                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
-        {
-            for (k, v) in hMap where !(v is NSNull) { extra[k] = String(describing: v) }
-        }
-        return extra
-    }
-
     // MARK: - Private Script Host, Dynamic JAR Fallback & Parse Helpers
 
     private enum ScriptHost: Sendable {
@@ -7993,7 +7889,7 @@ public final class CmsClient: @unchecked Sendable {
         for site: CmsSite
     ) async -> (route: JarFallbackRoute, effectiveSite: CmsSite)? {
         jarFallbackLock.lock()
-        let cached = jarFallbackRouteBySite[site.key]
+        let cached = jarFallbackRouteBySite[site]
         jarFallbackLock.unlock()
         if let cached = cached {
             switch cached {
@@ -8118,7 +8014,7 @@ public final class CmsClient: @unchecked Sendable {
         if jarFallbackRouteBySite.count >= 128, let oldest = jarFallbackRouteBySite.keys.first {
             jarFallbackRouteBySite.removeValue(forKey: oldest)
         }
-        jarFallbackRouteBySite[site.key] = route.map { .route($0, effectiveSite) } ?? .none
+        jarFallbackRouteBySite[site] = route.map { .route($0, effectiveSite) } ?? CachedJarFallbackRoute.none
         jarFallbackLock.unlock()
         return route.map { ($0, effectiveSite) }
     }
@@ -8320,7 +8216,7 @@ public final class CmsClient: @unchecked Sendable {
 
     private func loadPythonSource(for site: CmsSite) async throws -> String {
         jsHostLock.lock()
-        let cached = pythonSourceBySiteKey[site.key]
+        let cached = pythonSourceBySite[site]
         jsHostLock.unlock()
         if let cached = cached { return cached }
 
@@ -8338,73 +8234,42 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         jsHostLock.lock()
-        pythonSourceBySiteKey[site.key] = source
+        pythonSourceBySite[site] = source
         jsHostLock.unlock()
         return source
     }
 
     private func getOrCreateScriptHost(for site: CmsSite) async throws -> ScriptHost {
         try Task.checkCancellation()
-        let extFingerprint = site.ext
-        var evictedDrpyHost: DrpySourceHost?
-        var evictedJsHost: JsSourceHost?
-        var cancelledStaleTask: Task<ScriptHost, Error>?
+        // A depot may reuse another depot's key with a different script, ext,
+        // credentials or headers. Never cancel the other site's active host.
         let sharedTask: Task<ScriptHost, Error>
-
         jsHostLock.lock()
-        if let drpy = drpyHostsBySiteKey[site.key] {
-            if drpy.site.ext == extFingerprint && !drpy.isClosed {
-                jsHostLock.unlock()
-                return .drpy(drpy)
-            }
-            evictedDrpyHost = drpyHostsBySiteKey.removeValue(forKey: site.key)
+        if let drpy = drpyHostsBySite[site], !drpy.isClosed {
+            jsHostLock.unlock()
+            return .drpy(drpy)
         }
-        if let js = jsHostsBySiteKey[site.key] {
-            if js.site.ext == extFingerprint && !js.isClosed {
-                jsHostLock.unlock()
-                return .js(js)
-            }
-            evictedJsHost = jsHostsBySiteKey.removeValue(forKey: site.key)
+        if let js = jsHostsBySite[site], !js.isClosed {
+            jsHostLock.unlock()
+            return .js(js)
         }
-
-        if let existing = inFlightScriptHostTasks[site.key], existing.extFingerprint == extFingerprint {
+        if let existing = inFlightScriptHostTasks[site], !existing.task.isCancelled {
             sharedTask = existing.task
         } else {
-            if let stale = inFlightScriptHostTasks.removeValue(forKey: site.key) {
-                cancelledStaleTask = stale.task
-            }
             let token = UUID()
-            let siteKey = site.key
-            let creationTask = Task<ScriptHost, Error> { [self] in
+            sharedTask = Task<ScriptHost, Error> { [self] in
                 defer {
                     self.jsHostLock.lock()
-                    if self.inFlightScriptHostTasks[siteKey]?.token == token {
-                        self.inFlightScriptHostTasks.removeValue(forKey: siteKey)
+                    if self.inFlightScriptHostTasks[site]?.token == token {
+                        self.inFlightScriptHostTasks.removeValue(forKey: site)
                     }
                     self.jsHostLock.unlock()
                 }
-                return try await self.createAndStoreScriptHost(for: site)
+                return try await self.createAndStoreScriptHost(for: site, token: token)
             }
-            inFlightScriptHostTasks[siteKey] = (
-                extFingerprint: extFingerprint,
-                token: token,
-                task: creationTask
-            )
-            sharedTask = creationTask
+            inFlightScriptHostTasks[site] = (token, sharedTask)
         }
         jsHostLock.unlock()
-
-        cancelledStaleTask?.cancel()
-        evictedDrpyHost?.signalImmediateAbort()
-        evictedJsHost?.signalImmediateAbort()
-        if evictedDrpyHost != nil || evictedJsHost != nil {
-            let oldDrpy = evictedDrpyHost
-            let oldJs = evictedJsHost
-            DispatchQueue.global(qos: .utility).async {
-                oldDrpy?.close()
-                oldJs?.close()
-            }
-        }
 
         let host = try await sharedTask.value
         try Task.checkCancellation()
@@ -8458,8 +8323,8 @@ public final class CmsClient: @unchecked Sendable {
         let (drpySnapshots, jsSnapshots): ([DrpySourceHost], [JsSourceHost]) = {
             jsHostLock.lock()
             defer { jsHostLock.unlock() }
-            let drpys = Array(drpyHostsBySiteKey.values).filter { !$0.isClosed }
-            let jss = Array(jsHostsBySiteKey.values).filter { !$0.isClosed }
+            let drpys = Array(drpyHostsBySite.values).filter { !$0.isClosed }
+            let jss = Array(jsHostsBySite.values).filter { !$0.isClosed }
             return (drpys, jss)
         }()
         for drpyHost in drpySnapshots {
@@ -8471,7 +8336,7 @@ public final class CmsClient: @unchecked Sendable {
         return true
     }
 
-    private func createAndStoreScriptHost(for site: CmsSite) async throws -> ScriptHost {
+    private func createAndStoreScriptHost(for site: CmsSite, token: UUID) async throws -> ScriptHost {
         try Task.checkCancellation()
 
         if let adapter = site.guardAdapterKey,
@@ -8498,15 +8363,16 @@ public final class CmsClient: @unchecked Sendable {
                 )
             }
             await attachJsLocalProxy(to: drpyHost, site: site)
-            if Task.isCancelled {
+            jsHostLock.lock()
+            guard !Task.isCancelled, inFlightScriptHostTasks[site]?.token == token else {
+                jsHostLock.unlock()
                 drpyHost.signalImmediateAbort()
                 DispatchQueue.global(qos: .utility).async {
                     drpyHost.close()
                 }
                 throw CancellationError()
             }
-            jsHostLock.lock()
-            let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
+            let replacedDrpy = drpyHostsBySite.updateValue(drpyHost, forKey: site)
             jsHostLock.unlock()
             if let replaced = replacedDrpy, replaced !== drpyHost {
                 replaced.signalImmediateAbort()
@@ -8558,15 +8424,16 @@ public final class CmsClient: @unchecked Sendable {
                 )
             }
             await attachJsLocalProxy(to: drpyHost, site: site)
-            if Task.isCancelled {
+            jsHostLock.lock()
+            guard !Task.isCancelled, inFlightScriptHostTasks[site]?.token == token else {
+                jsHostLock.unlock()
                 drpyHost.signalImmediateAbort()
                 DispatchQueue.global(qos: .utility).async {
                     drpyHost.close()
                 }
                 throw CancellationError()
             }
-            jsHostLock.lock()
-            let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
+            let replacedDrpy = drpyHostsBySite.updateValue(drpyHost, forKey: site)
             jsHostLock.unlock()
             if let replaced = replacedDrpy, replaced !== drpyHost {
                 replaced.signalImmediateAbort()
@@ -8583,15 +8450,16 @@ public final class CmsClient: @unchecked Sendable {
             remoteModuleFetcher: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
         )
         await attachJsLocalProxy(to: host, site: site)
-        if Task.isCancelled {
+        jsHostLock.lock()
+        guard !Task.isCancelled, inFlightScriptHostTasks[site]?.token == token else {
+            jsHostLock.unlock()
             host.signalImmediateAbort()
             DispatchQueue.global(qos: .utility).async {
                 host.close()
             }
             throw CancellationError()
         }
-        jsHostLock.lock()
-        let replacedJs = jsHostsBySiteKey.updateValue(host, forKey: site.key)
+        let replacedJs = jsHostsBySite.updateValue(host, forKey: site)
         jsHostLock.unlock()
         if let replaced = replacedJs, replaced !== host {
             replaced.signalImmediateAbort()
@@ -8956,13 +8824,13 @@ public final class CmsClient: @unchecked Sendable {
         else {
             return nil
         }
-        let resolvedUrl = ((obj["url"] as? String) ?? ((obj["data"] as? [String: Any])?["url"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = SpiderPlaybackPayload.unpack(obj)
+        let resolvedUrl = Self.extractPlayUrl(from: payload) ?? ""
         guard resolvedUrl.lowercased().hasPrefix("http://") || resolvedUrl.lowercased().hasPrefix("https://") else {
             return nil
         }
-        let extraHeaders = Self.extractHeaderMap(from: obj)
-        let needsSniff = Self.indicatesParseOrJx(obj)
+        let extraHeaders = LiveCatalogParser.headers(from: payload)
+        let needsSniff = Self.indicatesParseOrJx(payload)
         let danmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj, baseOrigin: target)
         return (resolvedUrl, extraHeaders, needsSniff, danmakuUrls)
     }

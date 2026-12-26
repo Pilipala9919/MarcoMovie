@@ -2964,7 +2964,7 @@ public final class LiveTvViewController: UIViewController,
         )
 
         let streamKey = MarcoSharedPlaybackSession.makeStreamKey(
-            siteKey: built.site.key,
+            site: built.site,
             lineIndex: 0,
             episodeIndex: safeLineIdx,
             episodeUrl: rawUrlStr
@@ -3077,7 +3077,6 @@ public final class LiveTvViewController: UIViewController,
             )
         }
 
-        session.isPlaying = true
         updateLiveMiniStageUI()
     }
 

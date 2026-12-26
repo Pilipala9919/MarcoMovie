@@ -124,11 +124,51 @@ public final class MarcoSharedPlaybackSession {
     public var activeTrackSpec: MediaTrackSpec = MediaTrackSpec()
     public var naturalVideoSize: CGSize = .zero
     public var isStreamLoaded: Bool = false
-    public var loadedStreamKey: String = ""
+    struct StreamKey: Equatable {
+        let site: CmsSite?
+        let lineIndex: Int
+        let episodeIndex: Int
+        let episodeUrl: String
+    }
+    var loadedStreamKey: StreamKey?
     public var fallbackEscalator: SilentFallbackEscalator?
 
     public var audioTracks: [MarcoMediaTrack] = []
     public var subtitleTracks: [MarcoMediaTrack] = []
+
+    // An empty engine snapshot is normal during reload and while UIKit owns
+    // external text cues. Keep the user's choice independent of that snapshot.
+    enum SubtitleChoice {
+        case automatic
+        case off
+        case embedded(MarcoMediaTrack, IosPlaybackEngineMode)
+        case external(ExternalSubtitleTrack, String, [SubtitleCueItem])
+    }
+    var subtitleChoice: SubtitleChoice = .automatic
+    private var subtitleStreamKey: StreamKey?
+
+    func matchingSubtitle(in tracks: [MarcoMediaTrack]) -> MarcoMediaTrack? {
+        guard case let .embedded(saved, mode) = subtitleChoice else { return nil }
+        // A stream restart can reuse the same numeric ID for a different
+        // language. Prefer a semantic match and never cross engines by ID.
+        let language = saved.language.lowercased()
+        let exact = tracks.filter { $0.title == saved.title && $0.language.lowercased() == language }
+        if mode == activeEngineMode, let same = exact.first(where: { $0.id == saved.id }) {
+            return same
+        }
+        if !saved.title.isEmpty, let same = exact.first { return same }
+        if !language.isEmpty {
+            return tracks.first { $0.language.lowercased() == language }
+        }
+        return tracks.first { mode == activeEngineMode && $0.id == saved.id && $0.language.isEmpty }
+    }
+
+    func prepareSubtitles(for streamKey: StreamKey) {
+        if subtitleStreamKey != streamKey {
+            subtitleChoice = .automatic
+            subtitleStreamKey = streamKey
+        }
+    }
 
     public var activeHeaderProxySessionId: String?
     public var activeRangeProxyResourceId: String?
@@ -184,6 +224,7 @@ public final class MarcoSharedPlaybackSession {
         self.syncedAggregatedSources = context.aggregatedSources
         self.syncedActiveDepotIdentifier = context.activeDepotIdentifier
 
+        mpvMetalView.rangeProxy = self.rangeProxy
         setupStageContainer()
         Self.currentActiveSession = self
     }
@@ -267,26 +308,25 @@ public final class MarcoSharedPlaybackSession {
 
     // MARK: - Stream Identity Matching
 
-    public static func makeStreamKey(
-        siteKey: String,
+    static func makeStreamKey(
+        site: CmsSite?,
         lineIndex: Int,
         episodeIndex: Int,
         episodeUrl: String
-    ) -> String {
-        let cleanSite = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanUrl = episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(cleanSite)|\(lineIndex)|\(episodeIndex)|\(cleanUrl)"
+    ) -> StreamKey {
+        StreamKey(site: site, lineIndex: lineIndex, episodeIndex: episodeIndex,
+                  episodeUrl: episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     public func matchesLoadedStream(
-        siteKey: String,
+        site: CmsSite?,
         lineIndex: Int,
         episodeIndex: Int,
         episodeUrl: String
     ) -> Bool {
-        guard isStreamLoaded, !loadedStreamKey.isEmpty else { return false }
+        guard isStreamLoaded, let loadedStreamKey else { return false }
         let candidate = Self.makeStreamKey(
-            siteKey: siteKey,
+            site: site,
             lineIndex: lineIndex,
             episodeIndex: episodeIndex,
             episodeUrl: episodeUrl
@@ -380,7 +420,6 @@ public final class MarcoSharedPlaybackSession {
     }
 
     public func play() {
-        isPlaying = true
         if activeEngineMode == .avplayer {
             avEngine.play()
         } else {
@@ -487,7 +526,9 @@ public final class MarcoSharedPlaybackSession {
         isBuffering = false
         MarcoScreenAwakeGuard.shared.release(owner: screenAwakeOwnerId)
         isStreamLoaded = false
-        loadedStreamKey = ""
+        loadedStreamKey = nil
+        subtitleStreamKey = nil
+        subtitleChoice = .automatic
         currentResolvedPlayback = nil
         currentResolvedURL = nil
         currentOriginalStreamURL = ""

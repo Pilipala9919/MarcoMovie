@@ -834,6 +834,11 @@ internal final class DetailCompactActionButton: UIButton, UIPointerInteractionDe
         rebuildStyle()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        applyPillCorners()
+    }
+
     override var isHighlighted: Bool {
         didSet {
             alpha = isHighlighted ? 0.72 : 1.0
@@ -881,6 +886,7 @@ internal final class DetailCompactActionButton: UIButton, UIPointerInteractionDe
             clearBg.backgroundColorTransformer = UIConfigurationColorTransformer { _ in .clear }
             var cfg = UIButton.Configuration.plain()
             cfg.automaticallyUpdateForSelection = false
+            cfg.cornerStyle = .capsule
             cfg.background = clearBg
             cfg.attributedTitle = attr
             cfg.titleLineBreakMode = .byClipping

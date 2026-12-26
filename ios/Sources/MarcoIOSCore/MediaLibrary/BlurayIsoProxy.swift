@@ -136,7 +136,7 @@ public actor DataIsoReader: IsoRangeReader {
     public func close() async {}
 }
 
-private final class HttpRangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class HttpRangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private final class PendingTask {
         let requestedLength: Int
         let maxAllowedBytes: Int
@@ -294,9 +294,7 @@ private final class HttpRangeFetchDelegate: NSObject, URLSessionDataDelegate, @u
         var shouldCancel = false
         lock.lock()
         if let pending = tasksById[dataTask.taskIdentifier] {
-            let status = pending.response?.statusCode ?? 200
-            if (status == 200 || status == 206),
-               pending.buffer.count + data.count > pending.maxAllowedBytes
+            if pending.buffer.count + data.count > pending.maxAllowedBytes
             {
                 pending.rejectionError = MarcoError.unsupported(Self.unsupportedRangeMessage)
                 shouldCancel = true

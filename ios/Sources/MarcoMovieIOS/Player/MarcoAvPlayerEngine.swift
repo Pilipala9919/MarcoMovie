@@ -2002,12 +2002,16 @@ public final class MarcoAvPlayerEngine: NSObject,
         let baseline = startupBaselinePositionMs ?? 0
         let advancedMs = posMs - baseline
 
-        let videoReadyAndPlaying = isPlayingNow && !item.isPlaybackBufferEmpty && hasVideoDims
-        let videoAdvanced = hasVideoDims && advancedMs >= 150
-        let audioOnlyAdvanced = !hasVideoDims && isPlayingNow && advancedMs >= 300
+        // A ready item and its presentation size may both precede delivery to
+        // the layer. A resume seek also reports a non-zero time before playback.
+        let outputReady = player.isExternalPlaybackActive || isPipActiveOrStarting
+            || visiblePlayerLayer?.isReadyForDisplay == true
+        let videoAdvanced = hasVideoDims && outputReady && advancedMs >= 100
+        let audioOnlyAdvanced = !hasVideoDims && advancedMs >= 300
 
-        if videoReadyAndPlaying || videoAdvanced || audioOnlyAdvanced {
+        if isPlayingNow && !item.isPlaybackBufferEmpty && (videoAdvanced || audioOnlyAdvanced) {
             hasRenderedFirstFrame = true
+            state.isPlaying = isPlayingNow
             cancelFirstFrameWatchdog()
             promoteSteadyStateForwardBufferIfNeeded(for: item)
             delegate?.avPlayerEngineDidRenderFirstFrame(self)

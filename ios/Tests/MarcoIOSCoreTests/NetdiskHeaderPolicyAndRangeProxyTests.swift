@@ -515,7 +515,13 @@ final class NetdiskHeaderPolicyAndRangeProxyTests: XCTestCase {
         XCTAssertEqual(http.value(forHTTPHeaderField: "Content-Type"), "video/x-matroska")
         XCTAssertEqual(data, payload.subdata(in: 0..<64))
 
+        let requestsBeforeColorCheck = V14RangeProxyMockProtocol.snapshotRequests().count
+        let profile = await proxy.colorProfile(for: mkvProxyUrl)
+        XCTAssertEqual(profile, DolbyVisionProbeResult.notDolbyVision)
+        let untouched = await proxy.colorProfile(for: mp4ProxyUrl)
+        XCTAssertNil(untouched)
         let recordedAfterOk = V14RangeProxyMockProtocol.snapshotRequests()
+        XCTAssertEqual(recordedAfterOk.count, requestsBeforeColorCheck, "Color inspection must not interrupt a Range session")
         XCTAssertFalse(recordedAfterOk.isEmpty)
         XCTAssertTrue(
             recordedAfterOk.allSatisfy { $0.method != "HEAD" },

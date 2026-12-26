@@ -761,6 +761,12 @@ private actor ResourceStreamCoordinator {
     private let memoryBudget: ProxyMemoryBudgetActor
     private let streamOpener: UpstreamStreamOpener
 
+    private var colorProbe: Task<DolbyVisionProbeResult, Never>?
+
+    func detectedColorProfile() async -> DolbyVisionProbeResult? {
+        await colorProbe?.value
+    }
+
     private var cachedMetadata: UpstreamMediaMetadata?
     private var generation: UInt64 = 0
     private var isRevoked: Bool = false
@@ -1312,6 +1318,14 @@ private actor ResourceStreamCoordinator {
         }
         inFlightTasks.removeValue(forKey: chunkIndex)
         readyChunks[chunkIndex] = BufferedChunkEntry(data: data, reservedBytes: reservedBytes)
+        if chunkIndex == 0, colorProbe == nil {
+            // A second range request after resume would move the playback cursor
+            // back to byte zero and cancel the active read-ahead window.
+            let prefix = Data(data.prefix(DolbyVisionStreamProbe.probeByteCount))
+            colorProbe = Task.detached(priority: .utility) {
+                DolbyVisionStreamProbe.probeData(prefix)
+            }
+        }
     }
 
     private func recordFailedInFlight(chunkIndex: Int, error: Error, expectedGen: UInt64) {
@@ -1708,6 +1722,16 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     }
 
     public func activeResourceCount() -> Int { withStateLock { resources.count } }
+    public func colorProfile(for proxyUrl: URL) async -> DolbyVisionProbeResult? {
+        let parts = proxyUrl.path.split(separator: "/")
+        guard proxyUrl.host == "127.0.0.1", parts.count == 3 else { return nil }
+        let resource = withStateLock { () -> ResourceStreamCoordinator? in
+            guard proxyUrl.port == Int(port), parts[0] == serverToken else { return nil }
+            return resources[String(parts[1])]
+        }
+        return await resource?.detectedColorProfile()
+    }
+
     public func hasActiveResource(_ resourceId: String) -> Bool {
         withStateLock {
             guard resources[resourceId] != nil else { return false }

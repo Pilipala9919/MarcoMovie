@@ -788,10 +788,10 @@ public final class AppStateStore {
     }
 
     public func selectSite(_ site: CmsSite, postStateNotification: Bool = true) {
-        let previousSiteKey = activeSite?.key
+        let previousSite = activeSite
         activeSite = site
-        if !isSimulatorDemoMode, let previousSiteKey, previousSiteKey != site.key {
-            cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+        if !isSimulatorDemoMode, let previousSite, previousSite != site {
+            cmsClient.abortScriptHosts(for: previousSite)
         }
         if !isSimulatorDemoMode && (isPrivacySpaceUnlocked || !site.isEffectivelyPrivate) {
             storage.updatePreferences { prefs in
@@ -1572,7 +1572,7 @@ public final class AppStateStore {
 
         let targetCacheKey = Self.depotSwitchCacheKey(subscriptionId: subscription.id, depotUrl: targetDepotUrl)
         if !isSimulatorDemoMode {
-            cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
+            cmsClient.abortScriptHosts(subscriptionId: subscription.id)
         }
         let resolved: ResolvedSubscriptionInput
         if let cached = cachedDepotSwitchByKey[targetCacheKey] {

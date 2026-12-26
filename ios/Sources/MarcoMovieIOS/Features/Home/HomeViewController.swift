@@ -8410,7 +8410,6 @@ public final class HomeViewController: UIViewController,
                     guard let self = self else { return }
                     self.loadTask?.cancel()
                     self.cancelAllHeroEnrichmentTasks(removeInFlightKeys: true)
-                    self.store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
                     let storeRef = self.store
                     do {
                         _ = try await marcoWithHardTimeout(
@@ -10993,9 +10992,6 @@ public final class HomeViewController: UIViewController,
         siteHeroSlides = []
         StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
         PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
-        if !store.isSimulatorDemoMode {
-            store.cmsClient.abortInFlightScriptHosts(resetRuntimePools: false)
-        }
         updateFloatingHeaderControls()
         let nextSiteKey = store.activeSite?.key
         if let nextSiteKey = nextSiteKey {

@@ -548,11 +548,11 @@ public final class SpiderPluginRegistry: @unchecked Sendable {
     /// Whether the user's optional BYO Spider Gateway can execute `site`
     /// (typically Android `.jar` + `.so` `csp_*` spiders).
     public func canGatewayHandle(_ site: CmsSite) -> Bool {
-        lock.lock()
-        let active = _gatewayConfig.isActive
-        lock.unlock()
-        guard active else { return false }
-        if site.key == "mydrive" || site.isExtTooLarge { return false }
+        Self.canForward(site, using: gatewayConfig)
+    }
+
+    static func canForward(_ site: CmsSite, using config: SpiderGatewayConfig) -> Bool {
+        guard config.isActive, site.key != "mydrive", site.rawKey != "mydrive", !site.isExtTooLarge else { return false }
         let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard lowerApi.hasPrefix("csp_") else { return false }
         if lowerApi.hasPrefix("csp_local") { return false }

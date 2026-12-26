@@ -311,9 +311,7 @@ public struct DolbyVisionProbeResult: Equatable, Hashable, Sendable {
 
     public var isProfile5: Bool {
         guard isDolbyVision else { return false }
-        if profile == 5 { return true }
-        if profile == 7 || profile == 8 { return false }
-        return profile == 0 && blSignalCompatibilityId == 0
+        return profile == 5
     }
 
     public static let notDolbyVision = DolbyVisionProbeResult(
@@ -363,9 +361,14 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
     private static let maxCacheEntries: Int = 128
 
     private let lock = NSLock()
-    private var cache: [String: DolbyVisionProbeResult] = [:]
-    private var cacheOrder: [String] = []
+    private struct ProbeKey: Hashable {
+        let url: String
+        let headers: [String: String]
+    }
+    private var cache: [ProbeKey: DolbyVisionProbeResult] = [:]
+    private var cacheOrder: [ProbeKey] = []
 
+    private static let rangeDelegate = HttpRangeFetchDelegate()
     private static let probeSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -373,8 +376,17 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         cfg.timeoutIntervalForRequest = 2.5
         cfg.timeoutIntervalForResource = 3.5
         cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg, delegate: rangeDelegate, delegateQueue: nil)
     }()
+
+    private static func readRange(_ request: URLRequest, session: URLSession) async throws -> (Data, URLResponse) {
+        if session === probeSession {
+            // Reject an ignored Range before URLSession accumulates an entire movie.
+            return try await rangeDelegate.fetch(request: request, requestedLength: probeByteCount, using: session)
+        }
+        return try await session.marcoData(for: request)
+    }
 
     public init() {}
 
@@ -408,8 +420,8 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         return comps.url?.absoluteString ?? url.absoluteString
     }
 
-    public func cachedResult(for url: URL) -> DolbyVisionProbeResult? {
-        let key = Self.normalizedCacheKey(for: url)
+    public func cachedResult(for url: URL, headers: [String: String] = [:]) -> DolbyVisionProbeResult? {
+        let key = ProbeKey(url: Self.normalizedCacheKey(for: url), headers: headers)
         lock.lock()
         defer { lock.unlock() }
         return cache[key]
@@ -422,8 +434,8 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func storeCachedResult(_ result: DolbyVisionProbeResult, for url: URL) {
-        let key = Self.normalizedCacheKey(for: url)
+    private func storeCachedResult(_ result: DolbyVisionProbeResult, for url: URL, headers: [String: String]) {
+        let key = ProbeKey(url: Self.normalizedCacheKey(for: url), headers: headers)
         lock.lock()
         defer { lock.unlock() }
         if cache[key] == nil {
@@ -446,7 +458,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         session: URLSession? = nil,
         timeoutSeconds: TimeInterval = DolbyVisionStreamProbe.defaultTimeoutSeconds
     ) async -> DolbyVisionProbeResult {
-        if let cached = cachedResult(for: url) {
+        if let cached = cachedResult(for: url, headers: headers) {
             return cached
         }
 
@@ -465,7 +477,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 guard !prefixData.isEmpty else { return DolbyVisionProbeResult.notDolbyVision }
                 return Self.probeData(prefixData)
             }.value
-            storeCachedResult(result, for: url)
+            storeCachedResult(result, for: url, headers: headers)
             return result
         }
 
@@ -482,20 +494,14 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             timeoutInterval: safeTimeout
         )
         req.httpMethod = "GET"
-        var hasRange = false
-        for (k, v) in headers {
-            if k.lowercased() == "range" {
-                hasRange = true
-                continue
-            }
+        for (k, v) in headers where k.lowercased() != "range" {
             req.setValue(v, forHTTPHeaderField: k)
         }
-        _ = hasRange
         req.setValue("bytes=0-\(Self.probeByteCount - 1)", forHTTPHeaderField: "Range")
 
         let fetchedData: Data? = await withTaskGroup(of: Data?.self) { group in
             group.addTask {
-                guard let (data, resp) = try? await targetSession.marcoData(for: req) else {
+                guard let (data, resp) = try? await Self.readRange(req, session: targetSession) else {
                     return nil
                 }
                 if let http = resp as? HTTPURLResponse {
@@ -522,7 +528,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             return .notDolbyVision
         }
         let result = Self.probeData(data)
-        storeCachedResult(result, for: url)
+        storeCachedResult(result, for: url, headers: headers)
         return result
     }
 
@@ -574,7 +580,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
         let fetchedData: Data? = await withTaskGroup(of: Data?.self) { group in
             group.addTask {
-                guard let (data, resp) = try? await targetSession.marcoData(for: req),
+                guard let (data, resp) = try? await Self.readRange(req, session: targetSession),
                       let http = resp as? HTTPURLResponse,
                       http.statusCode == 206,
                       !data.isEmpty
@@ -594,7 +600,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
         guard let chunk = fetchedData, !chunk.isEmpty else { return nil }
         guard let rpu = Self.scanHevcRpuNals(in: chunk) else { return nil }
-        if let existing = cachedResult(for: url), existing.isProfile5 {
+        if let existing = cachedResult(for: url, headers: headers), existing.isProfile5 {
             let mergedMatrices = rpu.hasUncompressedDmData ? rpu.matrices : existing.matrices
             let mergedReshaping = rpu.reshaping.hasLumaReshaping ? rpu.reshaping : existing.reshaping
             let updated = DolbyVisionProbeResult(
@@ -607,7 +613,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 matrices: mergedMatrices,
                 reshaping: mergedReshaping
             )
-            storeCachedResult(updated, for: url)
+            storeCachedResult(updated, for: url, headers: headers)
         }
         return rpu
     }
@@ -714,6 +720,18 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             || matchesWordToken("dv", in: lowerText)
     }
 
+    /// Ambiguous UHD HEVC warrants inspection, never a color transform by itself.
+    public static func shouldInspectUntaggedHevc(codec: String, pixelFormat: String, width: Int, height: Int,
+                                                gamma: String, primaries: String) -> Bool {
+        let video = codec.lowercased()
+        guard ["hevc", "h265", "h.265", "hev1", "hvc1", "dvhe", "dvh1"].contains(where: { video.contains($0) })
+        else { return false }
+        let color = "\(gamma) \(primaries)".lowercased()
+        if ["pq", "hlg", "2084", "arib", "2020"].contains(where: { color.contains($0) }) { return false }
+        let format = pixelFormat.lowercased()
+        return width >= 3000 || height >= 1800 || format.contains("10") || video.contains("main 10")
+    }
+
     /// Immediately pre-activates DV Profile 5 when the decoded stream is 10-bit HEVC with VUI
     /// unspecified (`colormatrix == "bt.709"` or `"auto"`, no HDR10/HLG VUI) AND title/URL/remarks
     /// carry an explicit Dolby Vision tag without HDR10/HLG/Profile 7/8 compatibility-layer cues.
@@ -739,10 +757,8 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
         let isTenBitOrHw10 = codecLower.contains("10")
             || codecLower.contains("p010")
-            || codecLower.contains("videotoolbox")
             || codecLower.contains("main 10")
             || codecLower.contains("main10")
-            || codecLower.isEmpty
         guard isTenBitOrHw10 else { return false }
 
         let cmLower = colormatrix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

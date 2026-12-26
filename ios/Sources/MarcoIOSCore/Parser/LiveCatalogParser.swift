@@ -58,6 +58,7 @@ public enum LiveCatalogParser {
             readMap(item["header"]),
         ]
         let shortcuts: [(String, String)] = [
+            ("user-agent", "User-Agent"),
             ("ua", "User-Agent"),
             ("referer", "Referer"),
             ("origin", "Origin"),

@@ -62,7 +62,6 @@ public struct JsResolvedPlayStream: Equatable, Hashable, Sendable {
 /// Supports native QuickJS ES modules (`import`/`export`, `catvod`, `assets://js/lib/*`),
 /// CommonJS (`module.exports`/`require`), and CatSpider (`__jsEvalReturn`).
 public final class JsSourceHost: @unchecked Sendable {
-    public static let maxSessions = 6
     public static let maxModules = 32
     public static let maxTotalModuleBytes = 16 * 1024 * 1024
 
@@ -94,94 +93,6 @@ public final class JsSourceHost: @unchecked Sendable {
 
     public static func commonJsReferences(_ source: String) -> [String] {
         JsSourceSyntax.commonJsReferences(source)
-    }
-
-    // MARK: - LRU Session Cache (max 6 sessions)
-
-    private static let sessionLock = NSLock()
-    private static var cachedSessions: [String: JsSourceHost] = [:]
-    private static var sessionLruOrder: [String] = []
-
-    public static func cachedSession(forKey key: String) -> JsSourceHost? {
-        sessionLock.lock()
-        defer { sessionLock.unlock() }
-        guard let host = cachedSessions[key], !host.isClosed else {
-            cachedSessions.removeValue(forKey: key)
-            sessionLruOrder.removeAll { $0 == key }
-            return nil
-        }
-        sessionLruOrder.removeAll { $0 == key }
-        sessionLruOrder.append(key)
-        return host
-    }
-
-    public static func storeSession(_ host: JsSourceHost, forKey key: String) {
-        var evicted: [JsSourceHost] = []
-        sessionLock.lock()
-        if let old = cachedSessions[key], old !== host {
-            evicted.append(old)
-        }
-        cachedSessions[key] = host
-        sessionLruOrder.removeAll { $0 == key }
-        sessionLruOrder.append(key)
-        while sessionLruOrder.count > maxSessions {
-            let oldestKey = sessionLruOrder.removeFirst()
-            if oldestKey != key, let oldHost = cachedSessions.removeValue(forKey: oldestKey) {
-                evicted.append(oldHost)
-            }
-        }
-        sessionLock.unlock()
-        if !evicted.isEmpty {
-            for old in evicted {
-                old.signalImmediateAbort()
-            }
-            DispatchQueue.global(qos: .utility).async {
-                for old in evicted {
-                    old.close()
-                }
-            }
-        }
-    }
-
-    public static func retainSessions(keys: Set<String>) {
-        var evicted: [JsSourceHost] = []
-        sessionLock.lock()
-        let toRemove = cachedSessions.keys.filter { !keys.contains($0) }
-        for k in toRemove {
-            if let host = cachedSessions.removeValue(forKey: k) {
-                evicted.append(host)
-            }
-        }
-        sessionLruOrder.removeAll { !keys.contains($0) }
-        sessionLock.unlock()
-        if !evicted.isEmpty {
-            for host in evicted {
-                host.signalImmediateAbort()
-            }
-            DispatchQueue.global(qos: .utility).async {
-                for host in evicted {
-                    host.close()
-                }
-            }
-        }
-    }
-
-    public static func closeAll() {
-        let all: [JsSourceHost]
-        sessionLock.lock()
-        all = Array(cachedSessions.values)
-        cachedSessions.removeAll()
-        sessionLruOrder.removeAll()
-        sessionLock.unlock()
-        guard !all.isEmpty else { return }
-        for host in all {
-            host.signalImmediateAbort()
-        }
-        DispatchQueue.global(qos: .utility).async {
-            for host in all {
-                host.close()
-            }
-        }
     }
 
     // MARK: - Instance State
@@ -594,7 +505,7 @@ public final class JsSourceHost: @unchecked Sendable {
     ) -> JsResolvedPlayStream {
         let cleaned = ConfigDecoder.stripJsonComments(raw)
         guard let data = cleaned.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+              let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
@@ -603,81 +514,22 @@ public final class JsSourceHost: @unchecked Sendable {
             return JsResolvedPlayStream(url: fallbackUrl)
         }
 
-        var qualities: [JsPlayQualityOption] = []
-        var primaryUrl = fallbackUrl
-
-        if let urlStr = obj["url"] as? String {
-            let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                primaryUrl = trimmed
-            }
-        } else if let urlArray = obj["url"] as? [Any], !urlArray.isEmpty {
-            let items = urlArray.map { item -> String in
-                if item is NSNull { return "" }
-                return String(describing: item).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if items.count >= 2 && items.count % 2 == 0 {
-                var idx = 0
-                while idx + 1 < items.count {
-                    let label = items[idx]
-                    let candidateUrl = items[idx + 1]
-                    if !candidateUrl.isEmpty {
-                        qualities.append(
-                            JsPlayQualityOption(
-                                label: label.isEmpty ? "清晰度 \(qualities.count + 1)" : label,
-                                url: candidateUrl
-                            )
-                        )
-                    }
-                    idx += 2
-                }
-            } else {
-                for (idx, candidateUrl) in items.enumerated() where !candidateUrl.isEmpty {
-                    qualities.append(JsPlayQualityOption(label: "线路 \(idx + 1)", url: candidateUrl))
-                }
-            }
-            if let firstValid = qualities.first(where: { !$0.url.isEmpty }) {
-                primaryUrl = firstValid.url
-            }
-        }
+        let obj = SpiderPlaybackPayload.unpack(response)
+        let qualities = SpiderPlaybackPayload.qualities(obj["url"])
+        let direct = stringValue(obj["url"])
+        let primaryUrl = qualities.first?.url ?? (CmsClient.isEmptyOrPlaceholderPlayUrl(direct) ? fallbackUrl : direct)
 
         let rawParse = parseIntValue(obj["parse"]) ?? 0
         let rawJx = parseIntValue(obj["jx"]) ?? 0
         let parseFlag = rawParse != 0 ? rawParse : (rawJx != 0 ? 1 : 0)
 
-        var hdrs: [String: String] = [:]
-        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-            for (k, v) in hMap where !(v is NSNull) {
-                hdrs[k] = String(describing: v)
-            }
-        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
-                  let hData = hStr.data(using: .utf8),
-                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
-        {
-            for (k, v) in hMap where !(v is NSNull) {
-                hdrs[k] = String(describing: v)
-            }
-        }
-
+        let hdrs = LiveCatalogParser.headers(from: obj)
         let danmakuUrls = DanmuService.extractSourceDanmakuCandidates(from: obj)
         let danmaku = danmakuUrls.first ?? stringValue(obj["danmaku"] ?? obj["danmu"])
         let format = stringValue(obj["format"] ?? obj["mime"] ?? obj["type"])
         let playUrl = stringValue(obj["playUrl"])
 
-        var subs: [[String: String]] = []
-        if let rawSubs = obj["subs"] as? [[String: Any]] {
-            for sub in rawSubs {
-                var entry: [String: String] = [:]
-                for (k, v) in sub where !(v is NSNull) {
-                    let s = String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty { entry[k] = s }
-                }
-                if entry["url"] != nil {
-                    subs.append(entry)
-                }
-            }
-        }
-
+        let subs = SpiderPlaybackPayload.subtitles(obj)
         return JsResolvedPlayStream(
             url: primaryUrl,
             headers: hdrs,

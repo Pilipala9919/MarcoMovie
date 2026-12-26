@@ -2643,6 +2643,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         splitVC.view.setNeedsLayout()
         splitVC.view.layoutIfNeeded()
 
+        let compactFavorite = splitVC.headerFavoriteButtonForTesting
+        XCTAssertGreaterThan(compactFavorite.bounds.height, 0)
+        XCTAssertEqual(compactFavorite.layer.cornerRadius, compactFavorite.bounds.height * 0.5, accuracy: 0.5)
+        XCTAssertTrue(compactFavorite.clipsToBounds)
         let miniStage = splitVC.miniPlayerStageViewForTesting
         let lowerContainer = splitVC.lowerDetailContainerForTesting
         XCTAssertFalse(miniStage.isHidden, "Stage 2 upper mini-player stage must be visible")
@@ -10273,6 +10277,38 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             rangeProxy: store.rangeProxy
         )
         defer { sharedSession.teardown() }
+        let episodeKey = MarcoSharedPlaybackSession.makeStreamKey(
+            site: pipTestContext.site, lineIndex: 0, episodeIndex: 0, episodeUrl: "opaque"
+        )
+        sharedSession.prepareSubtitles(for: episodeKey)
+        let originalTrack = MarcoMediaTrack(id: "1", title: "中文", language: "zh")
+        sharedSession.subtitleChoice = .embedded(originalTrack, .mpv)
+        sharedSession.prepareSubtitles(for: episodeKey)
+        XCTAssertNil(sharedSession.matchingSubtitle(in: []))
+        let avTracks = [
+            MarcoMediaTrack(id: "1", title: "English", language: "en"),
+            MarcoMediaTrack(id: "2", title: "中文", language: "zh")
+        ]
+        XCTAssertEqual(sharedSession.matchingSubtitle(in: avTracks)?.id, "2")
+        // The same engine can renumber tracks after a playlist discontinuity.
+        sharedSession.activeEngineMode = .mpv
+        XCTAssertEqual(sharedSession.matchingSubtitle(in: avTracks)?.id, "2")
+        XCTAssertNil(sharedSession.matchingSubtitle(in: [avTracks[0]]))
+        sharedSession.activeEngineMode = .avplayer
+        sharedSession.subtitleChoice = .off
+        sharedSession.prepareSubtitles(for: episodeKey)
+        if case .off = sharedSession.subtitleChoice {} else { XCTFail("Reload must preserve off") }
+        var otherDepot = try XCTUnwrap(pipTestContext.site)
+        otherDepot.api = "https://other.test/vod"
+        sharedSession.prepareSubtitles(for: MarcoSharedPlaybackSession.makeStreamKey(
+            site: otherDepot, lineIndex: 0, episodeIndex: 0, episodeUrl: "opaque"
+        ))
+        if case .automatic = sharedSession.subtitleChoice {} else { XCTFail("New source must not inherit off") }
+        XCTAssertFalse(MarcoMpvMetalView.detectDolbyVisionProfile5(
+            dolbyVisionProfile: 8, colormatrix: "dolbyvision", trackVideoCodec: "dvhe", videoCodec: "hevc",
+            gamma: "pq", primaries: "bt.2020", probeResult: DolbyVisionProbeResult(
+                isDolbyVision: true, profile: 5, blSignalCompatibilityId: 0, source: .mp4DvcC,
+                rpuDetected: false, rpuDmDataExtracted: false)))
         XCTAssertNotNil(
             sharedSession.mpvPipCoordinator.displayView.sampleBufferLayer.controlTimebase,
             "MarcoMpvPiPCoordinator displayView must configure CMTimebase on AVSampleBufferDisplayLayer"

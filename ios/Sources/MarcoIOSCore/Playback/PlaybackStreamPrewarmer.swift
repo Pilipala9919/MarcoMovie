@@ -22,16 +22,14 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     private struct InFlightEntry {
         let token: UUID
         let task: Task<ResolvedPlayback?, Never>
-        let headerProxy: LocalHeaderProxyServer?
-        let rangeProxy: NetdiskRangeProxyServer?
     }
 
     private let ttlSeconds: TimeInterval
     private let maxEntries: Int
     private let lock = NSLock()
-    private var cache: [String: CachedEntry] = [:]
-    private var lruOrder: [String] = []
-    private var inFlight: [String: InFlightEntry] = [:]
+    private var cache: [RequestKey: CachedEntry] = [:]
+    private var lruOrder: [RequestKey] = []
+    private var inFlight: [RequestKey: InFlightEntry] = [:]
     private var swallowedFailureCountStorage: Int = 0
     private var lastSwallowedFailureDescriptionStorage: String?
 
@@ -47,15 +45,22 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         invalidateAll()
     }
 
-    public static func makeKey(siteKey: String, lineId: String, episodeUrl: String) -> String {
-        let cleanSite = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanLine = lineId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanUrl = episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(cleanSite)|\(cleanLine)|\(cleanUrl)"
-    }
+    /// Scoped to the actual request, including depot configuration, headers and
+    /// parser order. Site keys and opaque episode tokens can repeat across depots.
+    private struct RequestKey: Hashable, Sendable {
+        let site: CmsSite
+        let lineId: String
+        let lineName: String
+        let episode: CmsEpisode
+        let parses: [CmsParse]
 
-    public func makeKey(siteKey: String, lineId: String, episodeUrl: String) -> String {
-        Self.makeKey(siteKey: siteKey, lineId: lineId, episodeUrl: episodeUrl)
+        init(site: CmsSite, line: CmsLine, episode: CmsEpisode, parses: [CmsParse]) {
+            self.site = site
+            self.lineId = line.id
+            self.lineName = line.name
+            self.episode = episode
+            self.parses = parses
+        }
     }
 
     /// Returns `true` when the episode points to a netdisk share / transfer stream that must not be
@@ -109,7 +114,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         guard !trimmedUrl.isEmpty else { return }
         guard !Self.isNetdiskTransferStream(url: trimmedUrl, lineName: line.name) else { return }
 
-        let key = Self.makeKey(siteKey: site.key, lineId: line.id, episodeUrl: episode.url)
+        let key = RequestKey(site: site, line: line, episode: episode, parses: parses)
         let now = Date()
 
         var entriesToRevoke: [(ResolvedPlayback, LocalHeaderProxyServer?, NetdiskRangeProxyServer?)] = []
@@ -185,13 +190,16 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
                     )
                     return nil
                 }
-                self?.storeCached(
+                guard self?.storeCached(
                     key: key,
+                    token: token,
                     playback: resolved,
                     headerProxy: headerProxy,
                     rangeProxy: rangeProxy
-                )
-                self?.clearInFlight(key: key, token: token)
+                ) == true else {
+                    Self.revokeProxyLeases(playback: resolved, headerProxy: headerProxy, rangeProxy: rangeProxy)
+                    return nil
+                }
                 if let sessionId = resolved.headerProxySessionId,
                    !sessionId.isEmpty,
                    let proxy = headerProxy
@@ -208,9 +216,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         }
         inFlight[key] = InFlightEntry(
             token: token,
-            task: task,
-            headerProxy: headerProxy,
-            rangeProxy: rangeProxy
+            task: task
         )
         lock.unlock()
 
@@ -225,14 +231,16 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     /// single-ownership semantics (removed from cache) so no proxy session is reused or revoked
     /// out from under an active player.
     public func takeOrAwaitPrewarmed(
-        siteKey: String,
-        lineId: String,
-        episodeUrl: String,
+        site: CmsSite,
+        line: CmsLine,
+        episode: CmsEpisode,
+        parses: [CmsParse] = [],
         timeoutSeconds: TimeInterval = 3.0,
         headerProxy: LocalHeaderProxyServer? = nil,
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) async -> ResolvedPlayback? {
-        let key = Self.makeKey(siteKey: siteKey, lineId: lineId, episodeUrl: episodeUrl)
+        guard !Task.isCancelled else { return nil }
+        let key = RequestKey(site: site, line: line, episode: episode, parses: parses)
         let now = Date()
 
         let activeInFlight: InFlightEntry?
@@ -254,61 +262,13 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
             return nil
         }
 
-        let clampedTimeout = max(0.05, timeoutSeconds)
-        let awaitedResult: ResolvedPlayback? = await withTaskGroup(of: ResolvedPlayback?.self) { group in
-            group.addTask {
-                await inFlightEntry.task.value
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(clampedTimeout * 1_000_000_000))
-                return nil
-            }
-            defer { group.cancelAll() }
-            if let first = await group.next() {
-                return first
-            }
-            return nil
+        // A task group waits for every child on exit, even one blocked on a
+        // shared task.value. Only time out this waiter, then claim from the
+        // cache under the same lock as an immediate hit (single lease owner).
+        _ = try? await marcoWithHardTimeout(seconds: timeoutSeconds, timeoutError: URLError(.timedOut)) {
+            await inFlightEntry.task.value
         }
-
-        if let resolved = awaitedResult {
-            if hasProxyLease(resolved) {
-                let claimedEntry: CachedEntry?
-                lock.lock()
-                if let current = cache[key], current.playback == resolved {
-                    claimedEntry = removeCacheLocked(key)
-                } else {
-                    claimedEntry = nil
-                }
-                lock.unlock()
-
-                guard let claimed = claimedEntry else {
-                    return nil
-                }
-                let finalHeaderProxy = headerProxy ?? claimed.headerProxy ?? inFlightEntry.headerProxy
-                let finalRangeProxy = rangeProxy ?? claimed.rangeProxy ?? inFlightEntry.rangeProxy
-                if !isProxyLeaseAlive(
-                    claimed.playback,
-                    headerProxy: finalHeaderProxy,
-                    rangeProxy: finalRangeProxy
-                ) {
-                    Self.revokeProxyLeases(
-                        playback: claimed.playback,
-                        headerProxy: finalHeaderProxy,
-                        rangeProxy: finalRangeProxy
-                    )
-                    return nil
-                }
-                return claimed.playback
-            }
-
-            lock.lock()
-            if cache[key] != nil {
-                touchLruLocked(key)
-            }
-            lock.unlock()
-            return resolved
-        }
-
+        guard !Task.isCancelled else { return nil }
         switch takeCachedEntry(
             key: key,
             now: Date(),
@@ -324,8 +284,8 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
 
     /// Synchronously returns a fresh cached `ResolvedPlayback` if present and within TTL.
     /// Evicts and returns `nil` when a cached proxy lease has already been revoked.
-    public func cachedPlayback(siteKey: String, lineId: String, episodeUrl: String) -> ResolvedPlayback? {
-        let key = Self.makeKey(siteKey: siteKey, lineId: lineId, episodeUrl: episodeUrl)
+    public func cachedPlayback(site: CmsSite, line: CmsLine, episode: CmsEpisode, parses: [CmsParse] = []) -> ResolvedPlayback? {
+        let key = RequestKey(site: site, line: line, episode: episode, parses: parses)
         let now = Date()
         var expiredEntry: CachedEntry?
         var leaseCandidate: CachedEntry?
@@ -450,7 +410,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
 
     // MARK: - Private Cache, Lease Liveness & In-Flight State Helpers
 
-    private func recordSwallowedFailure(_ error: Error, key: String, token: UUID) {
+    private func recordSwallowedFailure(_ error: Error, key: RequestKey, token: UUID) {
         let isCancellation: Bool
         if error is CancellationError {
             isCancellation = true
@@ -528,7 +488,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     }
 
     private func takeCachedEntry(
-        key: String,
+        key: RequestKey,
         now: Date,
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?
@@ -538,6 +498,10 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         var pendingInFlight: InFlightEntry?
 
         lock.lock()
+        guard !Task.isCancelled else {
+            lock.unlock()
+            return .miss(inFlight: nil)
+        }
         if let existing = cache[key] {
             if now.timeIntervalSince(existing.storedAt) > ttlSeconds {
                 expiredEntry = removeCacheLocked(key)
@@ -587,13 +551,19 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     }
 
     private func storeCached(
-        key: String,
+        key: RequestKey,
+        token: UUID,
         playback: ResolvedPlayback,
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?
-    ) {
+    ) -> Bool {
         let now = Date()
         lock.lock()
+        guard inFlight[key]?.token == token else {
+            lock.unlock()
+            return false
+        }
+        inFlight.removeValue(forKey: key)
         var evictedEntries = purgeExpiredLocked(now: now)
         if let replaced = cache[key], replaced.playback != playback {
             evictedEntries.append(replaced)
@@ -620,9 +590,10 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
                 rangeProxy: entry.rangeProxy
             )
         }
+        return true
     }
 
-    private func clearInFlight(key: String, token: UUID) {
+    private func clearInFlight(key: RequestKey, token: UUID) {
         lock.lock()
         if let current = inFlight[key], current.token == token {
             inFlight.removeValue(forKey: key)
@@ -630,7 +601,7 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func touchLruLocked(_ key: String) {
+    private func touchLruLocked(_ key: RequestKey) {
         if let idx = lruOrder.firstIndex(of: key) {
             lruOrder.remove(at: idx)
         }
@@ -638,14 +609,14 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
     }
 
     @discardableResult
-    private func removeCacheLocked(_ key: String) -> CachedEntry? {
+    private func removeCacheLocked(_ key: RequestKey) -> CachedEntry? {
         let removed = cache.removeValue(forKey: key)
         lruOrder.removeAll { $0 == key }
         return removed
     }
 
     private func purgeExpiredLocked(now: Date) -> [CachedEntry] {
-        var expiredKeys: [String] = []
+        var expiredKeys: [RequestKey] = []
         for (key, entry) in cache where now.timeIntervalSince(entry.storedAt) > ttlSeconds {
             expiredKeys.append(key)
         }
