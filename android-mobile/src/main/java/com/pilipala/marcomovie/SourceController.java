@@ -1652,6 +1652,8 @@ final class SourceController {
         final PhoneticSearchIndex index = a.phonetic;
         final android.content.SharedPreferences target = a.prefs;
         if (index == null || titles.isEmpty() || a.privateMode || a.switchingPrivacy) return;
+        // A request that outlives onDestroy() can queue this after phoneticWork was shut down.
+        if (a.isDestroyed() || a.isFinishing()) return;
         final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         a.phoneticWork.execute(
                 () -> {

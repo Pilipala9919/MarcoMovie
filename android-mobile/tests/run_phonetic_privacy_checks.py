@@ -15,7 +15,9 @@ import java.io.*;import java.nio.file.*;import java.util.*;import java.util.conc
 class PhoneticHost {
  static PhoneticSearchIndex sharedPhoneticDictionary;
  static Path assets;
- static class Queue {ArrayList<Runnable> tasks=new ArrayList<>();void execute(Runnable r){tasks.add(r);}
+ static class Queue {ArrayList<Runnable> tasks=new ArrayList<>();boolean shutdown;
+  void execute(Runnable r){if(shutdown)throw new RejectedExecutionException("terminated");tasks.add(r);}
+  void shutdownNow(){shutdown=true;tasks.clear();}
   void post(Runnable r){tasks.add(r);}void postDelayed(Runnable r,long d){tasks.add(r);}
   void removeCallbacks(Runnable r){tasks.removeIf(x->x==r);}void drain(){while(!tasks.isEmpty())tasks.remove(0).run();}}
  static class MemoryPrefs {final Map<String,String> values=new HashMap<>();int writes;
