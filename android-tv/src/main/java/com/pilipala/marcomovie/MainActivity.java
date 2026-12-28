@@ -3975,7 +3975,8 @@ public final class MainActivity extends Activity {
         if (current != null && current.home) {
             if (isTvDevice()
                     && current.retainedHome != null
-                    && current.retainedHome.returnLibraryToCategories()) return;
+                    && (current.retainedHome.closeHomeModules()
+                            || current.retainedHome.returnLibraryToCategories())) return;
             if (!isTvDevice() && MobileShell.activeTab == 4) {
                 if (MobileIosSettings.navigateBack(this)) {
                     return;

@@ -157,6 +157,8 @@ final class HomeScreen {
             curatedAnimeCards = new ArrayList<>(),
             curatedVarietyCards = new ArrayList<>();
     LinearLayout curatedFirstShelfHost, sourceLibraryHost, panSearchWorkbench;
+    private HomeModules homeModules;
+    private int homeModuleRevision;
     String lastCuratedHistorySig = "";
     TvCuratedHome.Catalog curatedCatalog;
     int curatedHeroIndex;
@@ -1404,7 +1406,14 @@ final class HomeScreen {
         TextView title = a.text(a.isTvDevice() ? "片库" : "发现", 22, MainActivity.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         heading.addView(title, new LinearLayout.LayoutParams(-2, -2));
-        source = pill(site.name, "source-switcher", a::chooseSources);
+        source =
+                pill(
+                        site.name,
+                        "source-switcher",
+                        () -> {
+                            closeHomeModules();
+                            a.chooseSources();
+                        });
         source.setPadding(a.dp(Math.round(14 * navScale)), 0, a.dp(Math.round(14 * navScale)), 0);
         source.setCompoundDrawablePadding(a.dp(9));
         source.setCompoundDrawables(null, null, new SourceChevron(a), null);
@@ -1416,8 +1425,25 @@ final class HomeScreen {
                 new LinearLayout.LayoutParams(-2, a.dp(Math.round(34 * navScale)));
         sourceSize.leftMargin = a.dp(14);
         heading.addView(source, sourceSize);
+        if (a.isTvDevice() && !a.privateMode) {
+            homeModuleRevision = HomeModuleRegistry.revision(a);
+            List<HomeModuleRegistry.Module> modules = HomeModuleRegistry.installed(a);
+            if (!modules.isEmpty()) {
+                homeModules = new HomeModules(this, a, modules);
+                LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(sourceSize);
+                buttonSize.leftMargin = a.dp(10);
+                homeModules.addButtons(heading, buttonSize);
+            }
+        }
         if (a.isTvDevice()) {
-            filterToggle = pill("筛选", "home-filters", this::showFilters);
+            filterToggle =
+                    pill(
+                            "筛选",
+                            "home-filters",
+                            () -> {
+                                closeHomeModules();
+                                showFilters();
+                            });
             filterToggle.setPadding(
                     a.dp(Math.round(14 * navScale)), 0, a.dp(Math.round(14 * navScale)), 0);
             UiCompat.setDefaultFocusHighlightEnabled(filterToggle, false);
@@ -1436,6 +1462,11 @@ final class HomeScreen {
             filterToggle = null;
         }
         libraryParent.addView(heading);
+        if (homeModules != null) {
+            libraryParent.addView(homeModules.body, new LinearLayout.LayoutParams(-1, -2));
+            libraryParent.addView(homeModules.library, new LinearLayout.LayoutParams(-1, -2));
+            libraryParent = homeModules.library;
+        }
         filters = new CategoryFlow(a, this::wireNavigation);
         filters.setPadding(0, a.dp(2), 0, a.dp(8));
         if (a.isTvDevice()) {
@@ -2516,6 +2547,9 @@ final class HomeScreen {
                 || retainedHeight != a.windowHeight()
                 || retainedFontScale != a.getResources().getConfiguration().fontScale
                 || retainedEngineEpoch != a.engineEpoch
+                || (a.isTvDevice()
+                        && !a.privateMode
+                        && homeModuleRevision != HomeModuleRegistry.revision(a))
                 || !appearance().equals(retainedAppearance)
                 || !site.key.equals(a.prefs.getString(Prefs.SELECTED_SITE, ""))) return false;
         if (a.isTvDevice()) {
@@ -3917,6 +3951,14 @@ final class HomeScreen {
         }
     }
 
+    boolean closeHomeModules() {
+        return homeModules != null && homeModules.close();
+    }
+
+    View modulePoster(Cms.Video video, int index) {
+        return card(video, index, true);
+    }
+
     private void openCuratedCard(Cms.Video item) {
         TvEpisodeFirstPaint.fromClick(
                 () -> {
@@ -4096,6 +4138,14 @@ final class HomeScreen {
                 }
             }
         }
+    }
+
+    int moduleColumns() {
+        return COLUMNS;
+    }
+
+    void refreshModuleNavigation() {
+        wireNavigation();
     }
 
     private void renderCuratedSection(final TvCuratedHome.Catalog catalog) {
@@ -8976,6 +9026,10 @@ final class HomeScreen {
     }
 
     View card(Cms.Video video, int index) {
+        return card(video, index, false);
+    }
+
+    private View card(Cms.Video video, int index, boolean homeModule) {
         LinearLayout card = a.vertical();
         int cardWPx = a.dp(posterWidth);
         int cardHPx = a.dp(posterWidth * 1.5f);
@@ -8991,7 +9045,8 @@ final class HomeScreen {
             art.setBackground(a.bg(0xff25252d, 10));
             art.setClipToOutline(true);
         }
-        boolean showDoubanBadge = !SourceController.isConfigOrNetdiskActionCard(site, video);
+        boolean showDoubanBadge =
+                homeModule || !SourceController.isConfigOrNetdiskActionCard(site, video);
         FrameLayout artWrap =
                 TvV17PosterCard.wrapArtworkWithDoubanBadge(a, art, video, showDoubanBadge);
         android.view.ViewGroup.LayoutParams artLp = art.getLayoutParams();
@@ -9002,7 +9057,8 @@ final class HomeScreen {
         }
         card.addView(artWrap, new LinearLayout.LayoutParams(cardWPx, cardHPx));
         int cardLocalRow = Math.max(0, (index - state.windowStart) / Math.max(1, COLUMNS));
-        if (shouldDeferGridCardPosterLoad(a.isTvDevice(), cardLocalRow, navigationBusy)) {
+        if (!homeModule
+                && shouldDeferGridCardPosterLoad(a.isTvDevice(), cardLocalRow, navigationBusy)) {
             String normalizedPoster = ImageLoader.normalizeArtworkAddress(video.poster);
             android.graphics.Bitmap memHit =
                     ImageLoader.peekMemoryCachedPoster(a, normalizedPoster, cardWPx, cardHPx);
@@ -9023,6 +9079,15 @@ final class HomeScreen {
         single(title);
         title.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
         card.addView(title, new LinearLayout.LayoutParams(-1, titleHeightPx));
+        if (homeModule) {
+            focusable(card, "home-module-video:" + index);
+            TvV17PosterCard.focus(a, card, title, false);
+            card.setContentDescription(video.title);
+            card.setOnFocusChangeListener(
+                    (v, focused) -> TvV17PosterCard.focus(a, card, title, focused));
+            card.setOnClickListener(v -> openCuratedCard(video));
+            return card;
+        }
         focusable(card, "home-video:" + index);
         if (a.isTvDevice()) {
             TvV17PosterCard.focus(a, card, title, false);
@@ -9458,6 +9523,9 @@ final class HomeScreen {
             libraryAction.setNextFocusDownId(
                     tabs.isEmpty() ? libraryAction.getId() : selectedTab().getId());
             if (tabs.isEmpty()) source.setNextFocusDownId(libraryAction.getId());
+        }
+        if (homeModules != null) {
+            homeModules.wire(source, sourceUpId);
         }
         View panPrimaryBtn =
                 panSearchWorkbench != null && panSearchWorkbench.isShown()
