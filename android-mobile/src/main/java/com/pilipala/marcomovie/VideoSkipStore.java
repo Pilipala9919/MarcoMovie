@@ -15,6 +15,8 @@ import org.json.JSONObject;
 final class VideoSkipStore {
     static final int MAX_ENTRIES = 500;
     static final int MAX_SKIP_SECONDS = 1200;
+    // Existing records use zero for an unset edge, which inherits the global duration.
+    static final int EXPLICIT_ZERO = -1;
 
     private static final Map<String, int[]> PRIVATE_RECORDS = new LinkedHashMap<>();
 
@@ -22,6 +24,15 @@ final class VideoSkipStore {
 
     static int clampSkipSeconds(int seconds) {
         return Math.max(0, Math.min(MAX_SKIP_SECONDS, seconds));
+    }
+
+    static int editedSeconds(int seconds, int globalSeconds) {
+        int value = clampSkipSeconds(seconds);
+        return value == 0 && globalSeconds > 0 ? EXPLICIT_ZERO : value;
+    }
+
+    private static int storedSeconds(int seconds) {
+        return seconds == EXPLICIT_ZERO ? EXPLICIT_ZERO : clampSkipSeconds(seconds);
     }
 
     static String recordKey(String siteKey, String videoId) {
@@ -80,19 +91,19 @@ final class VideoSkipStore {
         if (key.isEmpty()) return 0;
         int[] pair = PRIVATE_RECORDS.get(key);
         if (pair == null) return 0;
-        return clampSkipSeconds(pair[intro ? 0 : 1]);
+        return pair[intro ? 0 : 1];
     }
 
     static synchronized void setPrivateSkip(
             String siteKey, String videoId, boolean intro, int seconds) {
         String key = recordKey(siteKey, videoId);
         if (key.isEmpty()) return;
-        int clamped = clampSkipSeconds(seconds);
+        int clamped = storedSeconds(seconds);
         int[] pair = PRIVATE_RECORDS.get(key);
         if (pair == null) pair = new int[] {0, 0};
         pair[intro ? 0 : 1] = clamped;
         PRIVATE_RECORDS.remove(key);
-        if (pair[0] > 0 || pair[1] > 0) {
+        if (pair[0] != 0 || pair[1] != 0) {
             PRIVATE_RECORDS.put(key, pair);
             while (PRIVATE_RECORDS.size() > MAX_ENTRIES) {
                 Iterator<String> it = PRIVATE_RECORDS.keySet().iterator();
@@ -120,7 +131,7 @@ final class VideoSkipStore {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 if (target.equals(recordKey(o.optString("site"), o.optString("id")))) {
-                    return clampSkipSeconds(o.optInt(field, 0));
+                    return storedSeconds(o.optInt(field, 0));
                 }
             }
         } catch (Exception ignored) {
@@ -136,10 +147,10 @@ final class VideoSkipStore {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                int intro = clampSkipSeconds(o.optInt("intro", 0));
-                int outro = clampSkipSeconds(o.optInt("outro", 0));
+                int intro = storedSeconds(o.optInt("intro", 0));
+                int outro = storedSeconds(o.optInt("outro", 0));
                 if (!recordKey(o.optString("site"), o.optString("id")).isEmpty()
-                        && (intro > 0 || outro > 0)) {
+                        && (intro != 0 || outro != 0)) {
                     count++;
                 }
             }
@@ -157,7 +168,7 @@ final class VideoSkipStore {
             long updatedMs) {
         String target = recordKey(siteKey, videoId);
         if (target.isEmpty()) return rawJson == null ? "[]" : rawJson;
-        int clamped = clampSkipSeconds(seconds);
+        int clamped = storedSeconds(seconds);
         int existingIntro = 0;
         int existingOutro = 0;
         JSONArray kept = new JSONArray();
@@ -170,12 +181,12 @@ final class VideoSkipStore {
                     String k = recordKey(o.optString("site"), o.optString("id"));
                     if (k.isEmpty()) continue;
                     if (target.equals(k)) {
-                        existingIntro = clampSkipSeconds(o.optInt("intro", 0));
-                        existingOutro = clampSkipSeconds(o.optInt("outro", 0));
+                        existingIntro = storedSeconds(o.optInt("intro", 0));
+                        existingOutro = storedSeconds(o.optInt("outro", 0));
                     } else {
-                        int oi = clampSkipSeconds(o.optInt("intro", 0));
-                        int oo = clampSkipSeconds(o.optInt("outro", 0));
-                        if (oi > 0 || oo > 0) kept.put(o);
+                        int oi = storedSeconds(o.optInt("intro", 0));
+                        int oo = storedSeconds(o.optInt("outro", 0));
+                        if (oi != 0 || oo != 0) kept.put(o);
                     }
                 }
             }
@@ -184,7 +195,7 @@ final class VideoSkipStore {
         int nextIntro = intro ? clamped : existingIntro;
         int nextOutro = intro ? existingOutro : clamped;
         JSONArray out = new JSONArray();
-        if (nextIntro > 0 || nextOutro > 0) {
+        if (nextIntro != 0 || nextOutro != 0) {
             try {
                 JSONObject head =
                         new JSONObject()

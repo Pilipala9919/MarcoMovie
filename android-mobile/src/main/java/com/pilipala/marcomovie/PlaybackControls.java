@@ -7907,6 +7907,7 @@ final class PlaybackControls {
     }
 
     static int resolveEffectiveSkipSeconds(int perVideoSeconds, int globalSeconds) {
+        if (perVideoSeconds == VideoSkipStore.EXPLICIT_ZERO) return 0;
         int per = VideoSkipStore.clampSkipSeconds(perVideoSeconds);
         if (per > 0) return per;
         return Prefs.clampSkipSeconds(globalSeconds);
@@ -8329,6 +8330,11 @@ final class PlaybackControls {
             return;
         }
         final int savedSec = intro ? getVideoIntro(a, site, video) : getVideoOutro(a, site, video);
+        final int globalSec =
+                a.prefs == null
+                        ? 0
+                        : Prefs.clampSkipSeconds(
+                                a.prefs.getInt(intro ? Prefs.SKIP_INTRO : Prefs.SKIP_OUTRO, 0));
         final int captureSec =
                 captureSkipSecondsFromPlayback(intro, currentPlayerPosMs, currentPlayerDurMs);
         final boolean hasCapture = captureSec > 0;
@@ -8384,7 +8390,7 @@ final class PlaybackControls {
                 a.text(
                         tv
                                 ? (intro ? "单击片头键直接设为当前时间，双击打开此面板微调" : "单击片尾键直接设为当前位置，双击打开此面板微调")
-                                : "仅对当前影片生效，不全局同步其他影视",
+                                : globalSec > 0 ? "设为 0 秒可停用本片的全局跳过时长" : "仅对当前影片生效，不全局同步其他影视",
                         11.5f,
                         0xa8ebebf5);
         sub.setSingleLine(true);
@@ -8429,7 +8435,7 @@ final class PlaybackControls {
                     currentSecRef[0] = clamped;
                     if (bar.getProgress() != clamped) bar.setProgress(clamped);
                     if (clamped <= 0) {
-                        valueLabel.setText("未设置");
+                        valueLabel.setText(globalSec > 0 ? "本片 0 秒" : "未设置");
                         valueLabel.setTextColor(MainActivity.MUTED);
                     } else {
                         String fmt = PlaybackController.formatTime(clamped * 1000);
@@ -8439,10 +8445,10 @@ final class PlaybackControls {
                 };
         final PlayerBubble.IntAction commitSec =
                 sec -> {
-                    int clamped = VideoSkipStore.clampSkipSeconds(sec);
+                    int effective = resolveEffectiveSkipSeconds(sec, globalSec);
                     mutatedRef[0] = true;
-                    setVideoSkip(a, site, video, intro, clamped);
-                    if (!intro && owner != null && clamped > 0) {
+                    setVideoSkip(a, site, video, intro, sec);
+                    if (!intro && owner != null && effective > 0) {
                         owner.outroSkipCancelledForEpisode = false;
                     }
                     if (a.isTvDevice() && owner != null && !a.isLive() && !a.isCast()) {
@@ -8452,10 +8458,12 @@ final class PlaybackControls {
                         if (a.isTvDevice() && owner != null) owner.refreshMarkerPlaybackMode();
                         else
                             a.player.setRepeatOne(
-                                    a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 1 && clamped == 0);
+                                    a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 1 && effective == 0);
                     }
-                    renderSec.accept(clamped);
+                    renderSec.accept(effective);
                 };
+        final PlayerBubble.IntAction editSec =
+                sec -> commitSec.accept(VideoSkipStore.editedSeconds(sec, globalSec));
         renderSec.accept(savedSec);
 
         // Row 1: 6 equal-weight step buttons (mathematically guaranteed zero overflow)
@@ -8484,7 +8492,7 @@ final class PlaybackControls {
             styleSkipDialogPill(a, b, false, 0x22ffffff, MainActivity.WHITE);
             b.setOnFocusChangeListener(
                     (v, f) -> styleSkipDialogPill(a, b, f, 0x22ffffff, MainActivity.WHITE));
-            b.setOnClickListener(v -> commitSec.accept(currentSecRef[0] + delta));
+            b.setOnClickListener(v -> editSec.accept(currentSecRef[0] + delta));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, a.dp(36), 1f);
             if (i + 1 < deltas.length) lp.rightMargin = a.dp(5);
             stepRow.addView(b, lp);
@@ -8525,7 +8533,12 @@ final class PlaybackControls {
 
         final TextView clearBtn =
                 makeSkipDialogAction(
-                        a, "清除本片", "skip-clear", 0x24ffffff, 0xe6f5f5f7, () -> commitSec.accept(0));
+                        a,
+                        globalSec > 0 ? "恢复全局" : "清除本片",
+                        "skip-clear",
+                        0x24ffffff,
+                        0xe6f5f5f7,
+                        () -> commitSec.accept(0));
         LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
         clrLp.rightMargin = a.dp(8);
         actionRow.addView(clearBtn, clrLp);
@@ -8562,7 +8575,7 @@ final class PlaybackControls {
                     public void onStopTrackingTouch(SeekBar s) {}
 
                     public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
-                        if (fromUser) commitSec.accept(progress);
+                        if (fromUser) editSec.accept(progress);
                     }
                 });
 
