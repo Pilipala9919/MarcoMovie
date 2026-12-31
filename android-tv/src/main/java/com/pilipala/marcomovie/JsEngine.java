@@ -1563,6 +1563,10 @@ public final class JsEngine implements SourceEngine {
         return call("home", true);
     }
 
+    String homeModule(JSONObject settings) throws Exception {
+        return call("home", settings);
+    }
+
     public String homeVideos() throws Exception {
         return call("homeVod");
     }

@@ -134,6 +134,12 @@ final class TvLocalSourceImporter {
 
     void add(String name, byte[] bytes, String origin, boolean preferLive) throws Exception {
         checkActive();
+        if (!preferLive
+                && name.toLowerCase(java.util.Locale.ROOT).endsWith(HomeModuleRegistry.SUFFIX)) {
+            if (activity.privateMode) throw new IOException("请退出隐私空间后导入首页模块");
+            HomeModuleRegistry.install(activity, bytes);
+            return;
+        }
         LocalSourcePackage source =
                 LocalSourcePackage.fromDocument(
                         filesDir, name, bytes, origin, preferLive, this::checkActive);

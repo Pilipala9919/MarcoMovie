@@ -1008,6 +1008,11 @@ final class SettingsScreen {
         }
         if (!a.privateMode) {
             link(
+                    "首页模块",
+                    "导入、配置或移除首页模块",
+                    "settings-home-modules",
+                    () -> HomeModuleRegistry.showSettings(a));
+            link(
                     "片库视图",
                     "浏览已连接的媒体库，或切换到订阅片源",
                     "settings-library-view",
