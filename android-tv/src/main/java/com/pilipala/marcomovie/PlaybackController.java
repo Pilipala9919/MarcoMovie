@@ -8389,7 +8389,7 @@ final class PlaybackController {
                             + LiveQualityPolicy.lineNumberLabel(qIdx)
                             + " 无响应，切换至线路 "
                             + (nextIndex + 1));
-            a.liveOsd.starting(a.liveSession.index);
+            a.liveOsd.restarting();
         }
         final long owner = a.playbackSessionId;
         if (tvLive) {
