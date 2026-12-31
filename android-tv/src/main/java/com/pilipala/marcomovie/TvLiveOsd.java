@@ -789,6 +789,11 @@ final class TvLiveOsd extends FrameLayout {
         }
     }
 
+    /** Same channel, new attempt. Closing engines can clear the activity's session meanwhile. */
+    void restarting() {
+        starting(session.index);
+    }
+
     void showBanner(int index, boolean pending) {
         if (index < 0 || index >= session.channels.size()) return;
         LiveCatalog.Channel channel = session.channels.get(index);

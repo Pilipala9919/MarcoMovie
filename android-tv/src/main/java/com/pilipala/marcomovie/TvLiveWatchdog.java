@@ -125,7 +125,7 @@ final class TvLiveWatchdog {
         stop();
         if (a.liveOsd != null) {
             a.liveOsd.status("线路无响应，正在重连…");
-            a.liveOsd.starting(a.liveSession.index);
+            a.liveOsd.restarting();
         }
         PlaybackController.reconnectTvLiveLine(a, site, video, episode);
     }

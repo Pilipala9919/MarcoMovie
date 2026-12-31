@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-import json,subprocess,os,threading,time
+import json,subprocess,os,tempfile,threading,time
 ROOT=Path(__file__).resolve().parents[2]
 JDK=Path(os.environ.get('MARCOMOVIE_JDK',os.environ.get('JAVA_HOME', 'missing-jdk')))
 CLOSED_LIVE_STREAMS=[]
@@ -60,4 +60,64 @@ try:
     )
     for name,extra in [('LiveNetworkChecks',[f'http://127.0.0.1:{server.server_port}/']),('PrivacyPinChecks',[]),('ChannelVmChecks',[]),('LiveReliabilityChecks',[])]:
         subprocess.run([str(JDK/'bin'/('java.exe' if os.name=='nt' else 'java')),'-Dfile.encoding=UTF-8','-cp',str(out)+os.pathsep+str(jar),'com.pilipala.marcomovie.'+name,*extra],check=True)
+    controller = (src / 'PlaybackController.java').read_text(encoding='utf-8')
+    start = controller.index('    static boolean tryAdvanceQualityOrLiveStream(')
+    failover = controller[start:controller.index('\n    }\n', start) + 6]
+    with tempfile.TemporaryDirectory(prefix='tv-live-failover-') as tmp:
+        work = Path(tmp)
+        doubles = {
+            'android/os/SystemClock.java': '''package android.os;
+public final class SystemClock {
+    public static long now;
+    public static long elapsedRealtime() { return now; }
+}
+''',
+            'android/content/SharedPreferences.java': '''package android.content;
+public interface SharedPreferences {
+    String getString(String key, String fallback);
+    Editor edit();
+    interface Editor {
+        Editor putString(String key, String value);
+        void apply();
+    }
+}
+''',
+            'com/pilipala/marcomovie/Prefs.java': '''package com.pilipala.marcomovie;
+final class Prefs { static final String LIVE_STREAM_METRICS = "metrics"; }
+''',
+            'com/pilipala/marcomovie/LocalProxy.java': '''package com.pilipala.marcomovie;
+final class LocalProxy { static String rewrite(String url) { return url; } }
+''',
+            'com/pilipala/marcomovie/PlaybackController.java': '''package com.pilipala.marcomovie;
+import org.json.*;
+final class PlaybackController {
+    static int reconnects;
+    static void reconnectTvLiveLine(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) { reconnects++; }
+    static void showLivePlaybackFailure(MainActivity a, String reason) {}
+    static void applyCandidateHeaders(Cms.Site s, Cms.Episode ep, JSONObject quality) {}
+    static void clearBlurayIsoTransientState(Cms.Episode ep) {}
+    static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {}
+''' + failover + '}\n',
+        }
+        for name, content in doubles.items():
+            target = work / 'src' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding='utf-8')
+        classes = work / 'classes'
+        classes.mkdir()
+        classpath = os.pathsep.join([str(classes), str(out), str(jar)])
+        subprocess.run(
+            [str(JDK / 'bin' / ('javac.exe' if os.name == 'nt' else 'javac')),
+             '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
+             '-cp', classpath, '-d', str(classes),
+             *(str(work / 'src' / name) for name in doubles),
+             str(src / 'TvLiveWatchdog.java'),
+             str(ROOT / 'android-tv/tests/TvLiveFailoverChecks.java')],
+            check=True,
+        )
+        subprocess.run(
+            [str(JDK / 'bin' / ('java.exe' if os.name == 'nt' else 'java')), '-Dfile.encoding=UTF-8',
+             '-cp', classpath, 'com.pilipala.marcomovie.TvLiveFailoverChecks'],
+            check=True,
+        )
 finally:server.shutdown()
