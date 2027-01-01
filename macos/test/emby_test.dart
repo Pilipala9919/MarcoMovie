@@ -331,4 +331,89 @@ void main() {
       expect(resolved.url, contains('http://127.0.0.1:${server.port}/Videos/m4k/stream'));
     },
   );
+
+  for (final legacyEmbyRoute in [false, true]) {
+    test(
+      'Jellyfin lowercase root-relative transcode address resolves '
+      '${legacyEmbyRoute ? 'under the legacy /emby route' : 'at the server root'}',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final root = 'http://127.0.0.1:${server.port}';
+        // Jellyfin up to 10.10 also answers below /emby, so login keeps that base,
+        // but PlaybackInfo always returns `/videos/...` from the server root.
+        final prefix = legacyEmbyRoute ? '/emby' : '';
+        server.listen((r) async {
+          final out = r.response;
+          final Object? body = switch (r.uri.path) {
+            final path when path == '$prefix/Users/AuthenticateByName' => {
+              'AccessToken': 'jf-token',
+              'User': {'Id': 'u3'},
+            },
+            final path when path == '$prefix/Users/u3/Views' => {'Items': []},
+            final path when path == '$prefix/Items/e1/PlaybackInfo' => {
+              'PlaySessionId': 'ps1',
+              'MediaSources': [
+                {
+                  'Id': 'e1',
+                  'SupportsDirectPlay': false,
+                  'SupportsDirectStream': false,
+                  'SupportsTranscoding': true,
+                  'TranscodingUrl':
+                      '/videos/e1/master.m3u8?MediaSourceId=e1&VideoCodec=h264',
+                },
+              ],
+            },
+            final path when path == '$prefix/Items/e2/PlaybackInfo' => {
+              'PlaySessionId': 'ps2',
+              'MediaSources': [
+                {
+                  'Id': 'e2',
+                  'SupportsTranscoding': true,
+                  'TranscodingUrl': '/audio/e2/master.m3u8',
+                },
+              ],
+            },
+            _ => null,
+          };
+          if (body == null) {
+            out.statusCode = 404;
+          } else {
+            out.write(jsonEncode(body));
+          }
+          await out.close();
+        });
+
+        final entry = await EmbyLibrary.login(
+          root,
+          'tester',
+          'secret',
+          group: '默认分组',
+          isPrivate: false,
+          label: 'Jellyfin',
+        );
+        final store = await StorageService.init();
+        await store.upsertSubscriptions([entry]);
+        final library = await EmbyLibrary.open(
+          store.loadSavedConfig()!.supportedSites.single,
+        );
+        expect(library.base.path, prefix);
+        final resolved = await library.resolve(
+          const CmsEpisode(name: 'e1', url: 'mmemby://play?id=e1&source=e1'),
+        );
+        final uri = Uri.parse(resolved.url);
+        expect(uri.origin, root);
+        expect(uri.path, '$prefix/videos/e1/master.m3u8');
+        expect(uri.queryParameters['VideoCodec'], 'h264');
+        expect(resolved.playbackSession['PlayMethod'], 'Transcode');
+        await expectLater(
+          library.resolve(
+            const CmsEpisode(name: 'e2', url: 'mmemby://play?id=e2&source=e2'),
+          ),
+          throwsFormatException,
+        );
+      },
+    );
+  }
 }

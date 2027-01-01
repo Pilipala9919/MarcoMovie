@@ -758,11 +758,17 @@ class EmbyLibrary {
     if (direct) {
       stream = _url('/Videos/$id/stream', {...parameters, 'Static': 'true'});
     } else {
-      final raw = source['TranscodingUrl'].toString();
-      stream = Uri.parse('${base.toString()}/').resolve(raw);
+      // Jellyfin returns a lowercase `/videos/...` from the server root, without
+      // the sub-path (such as `/emby`) this account signed in with.
+      final raw = source['TranscodingUrl'].toString().trim();
+      stream = Uri.parse('${base.toString()}/').resolve(
+        raw.toLowerCase().startsWith('/videos/') ? raw.substring(1) : raw,
+      );
       if (stream.origin != base.origin ||
           stream.userInfo.isNotEmpty ||
-          !stream.path.startsWith('${base.path}/Videos/')) {
+          !stream.path.toLowerCase().startsWith(
+            '${base.path.toLowerCase()}/videos/',
+          )) {
         throw const FormatException('Emby 转码地址与服务器不匹配');
       }
       final query = Map<String, String>.from(stream.queryParameters)
