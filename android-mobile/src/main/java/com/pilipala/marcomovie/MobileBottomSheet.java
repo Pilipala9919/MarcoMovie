@@ -16,10 +16,13 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.AbsListView;
 import android.widget.AbsSeekBar;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -592,6 +595,123 @@ final class MobileBottomSheet {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final SheetHandle[] holder = new SheetHandle[1];
 
+        if (options != null && options.length > 48) {
+            final String[] items = options;
+            ListView lv = new ListView(a);
+            lv.setTag("virtualized-sheet-panel");
+            lv.setDivider(null);
+            lv.setDividerHeight(0);
+            lv.setVerticalScrollBarEnabled(false);
+            lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+            lv.setCacheColorHint(Color.TRANSPARENT);
+            lv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            lv.setPadding(0, a.dp(2), 0, a.dp(6));
+            lv.setClipToPadding(false);
+            final int hairlinePx = MobileTheme.hairlinePx(a);
+            lv.setAdapter(
+                    new BaseAdapter() {
+                        @Override
+                        public int getCount() {
+                            return items.length;
+                        }
+
+                        @Override
+                        public Object getItem(int position) {
+                            return items[position];
+                        }
+
+                        @Override
+                        public long getItemId(int position) {
+                            return position;
+                        }
+
+                        @Override
+                        public View getView(int position, View convertView, ViewGroup parent) {
+                            LinearLayout cell;
+                            LinearLayout optRow;
+                            TextView label;
+                            MobileIcons.IconView check;
+                            View divider;
+                            if (convertView instanceof LinearLayout
+                                    && "picker-vcell".equals(convertView.getTag())) {
+                                cell = (LinearLayout) convertView;
+                                optRow = (LinearLayout) cell.getChildAt(0);
+                                label = (TextView) optRow.getChildAt(0);
+                                check = (MobileIcons.IconView) optRow.getChildAt(1);
+                                divider = cell.getChildAt(1);
+                            } else {
+                                cell = a.vertical();
+                                cell.setTag("picker-vcell");
+                                optRow = a.row();
+                                optRow.setGravity(Gravity.CENTER_VERTICAL);
+                                optRow.setMinimumHeight(a.dp(50));
+                                optRow.setPadding(a.dp(15), a.dp(12), a.dp(15), a.dp(12));
+                                label = a.text("", 15f, p.textPrimary);
+                                label.setSingleLine(false);
+                                label.setMaxLines(2);
+                                label.setEllipsize(TextUtils.TruncateAt.END);
+                                optRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+                                check = MobileIcons.create(a, MobileIcons.IC_CHECK, 18f, p.accent);
+                                check.setStrokeWidthUnits(2.3f);
+                                LinearLayout.LayoutParams clp =
+                                        new LinearLayout.LayoutParams(a.dp(18), a.dp(18));
+                                clp.leftMargin = a.dp(12);
+                                optRow.addView(check, clp);
+                                cell.addView(optRow, new LinearLayout.LayoutParams(-1, -2));
+
+                                divider = new View(a);
+                                divider.setBackgroundColor(p.hairline);
+                                LinearLayout.LayoutParams dlp =
+                                        new LinearLayout.LayoutParams(-1, hairlinePx);
+                                dlp.leftMargin = a.dp(14);
+                                dlp.rightMargin = a.dp(14);
+                                cell.addView(divider, dlp);
+                            }
+                            boolean active = position == selectedIndex;
+                            label.setText(items[position] == null ? "" : items[position]);
+                            label.setTextColor(active ? p.accent : p.textPrimary);
+                            label.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+                            check.setVisibility(active ? View.VISIBLE : View.GONE);
+                            optRow.setBackground(
+                                    active ? MobileTheme.tonalPillBg(a, true, 14f) : null);
+                            boolean nextIsActive = (position + 1) == selectedIndex;
+                            divider.setVisibility(
+                                    (position + 1 < items.length && !active && !nextIsActive)
+                                            ? View.VISIBLE
+                                            : View.INVISIBLE);
+                            return cell;
+                        }
+                    });
+            lv.setOnItemClickListener(
+                    (parent, view, position, id) -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        if (onSelect != null) onSelect.accept(position);
+                    });
+            if (selectedIndex > 0 && selectedIndex < items.length) {
+                lv.post(() -> lv.setSelection(Math.max(0, selectedIndex - 2)));
+            }
+            int listH =
+                    Math.max(
+                            a.dp(220),
+                            Math.min(a.dp(440), Math.round(a.windowHeight() * 0.56f)));
+            lv.setLayoutParams(new LinearLayout.LayoutParams(-1, listH));
+            holder[0] =
+                    showHandle(
+                            a,
+                            title,
+                            subtitle,
+                            actionLabel,
+                            onAction == null
+                                    ? null
+                                    : () -> {
+                                        if (holder[0] != null) holder[0].dismiss();
+                                        onAction.run();
+                                    },
+                            lv,
+                            false);
+            return holder[0].dialog;
+        }
+
         LinearLayout list = a.vertical();
         list.setPadding(0, a.dp(2), 0, a.dp(4));
 
@@ -956,7 +1076,8 @@ final class MobileBottomSheet {
             sheet.addView(header, hlp);
         }
 
-        attachSheetContent(a, sheet, content, true);
+        boolean selfVirtualized = containsSelfVirtualizedScroll(content);
+        attachSheetContent(a, sheet, content, !selfVirtualized, sideMode);
         sheet.bindInteractiveDismiss(a, scrim, sideMode, dlg::dismissAnimated);
         dlg.attachSheetViews(scrim, sheet);
 
@@ -1303,6 +1424,26 @@ final class MobileBottomSheet {
         attachSheetContent(a, sheet, content, allowScroll, false);
     }
 
+    private static boolean containsSelfVirtualizedScroll(View v) {
+        return containsSelfVirtualizedScroll(v, 0);
+    }
+
+    private static boolean containsSelfVirtualizedScroll(View v, int depth) {
+        if (v == null || depth > 3) return false;
+        if (v instanceof AbsListView || "virtualized-sheet-panel".equals(v.getTag())) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsSelfVirtualizedScroll(vg.getChildAt(i), depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void attachSheetContent(
             MainActivity a,
             MaxHeightLinearLayout sheet,
@@ -1313,7 +1454,7 @@ final class MobileBottomSheet {
         if (content.getParent() instanceof ViewGroup) {
             ((ViewGroup) content.getParent()).removeView(content);
         }
-        if (allowScroll) {
+        if (allowScroll && !containsSelfVirtualizedScroll(content)) {
             MaxHeightScrollView scroll = new MaxHeightScrollView(a);
             scroll.setFillExactHeight(fillHeight);
             scroll.setFillViewport(true);
@@ -1334,11 +1475,24 @@ final class MobileBottomSheet {
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
+            ViewGroup.LayoutParams existing = content.getLayoutParams();
+            int directHeight =
+                    (existing != null && existing.height > 0)
+                            ? existing.height
+                            : (containsSelfVirtualizedScroll(content) && !fillHeight
+                                    ? Math.max(
+                                            a.dp(240),
+                                            Math.min(
+                                                    a.dp(440),
+                                                    Math.round(a.windowHeight() * 0.56f)))
+                                    : ViewGroup.LayoutParams.WRAP_CONTENT);
             sheet.addView(
                     content,
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                    fillHeight
+                            ? new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                            : new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, directHeight));
         }
     }
 
@@ -1697,7 +1851,7 @@ final class MobileBottomSheet {
         private Runnable onDismissRequest;
         private int touchSlop;
         private boolean tracking;
-        private ScrollView touchedScrollBody;
+        private View touchedScrollBody;
         private float downRawX;
         private float downRawY;
         private float startTranslation;
@@ -1892,8 +2046,8 @@ final class MobileBottomSheet {
             super.onDetachedFromWindow();
         }
 
-        // Some panels supply their own scroll view below a fixed header.
-        private ScrollView scrollBodyAt(View view, float x, float y) {
+        // Some panels supply their own scroll view or virtualized ListView below a fixed header.
+        private View scrollBodyAt(View view, float x, float y) {
             if (!(view instanceof ViewGroup)) return null;
             ViewGroup group = (ViewGroup) view;
             for (int i = group.getChildCount() - 1; i >= 0; i--) {
@@ -1902,11 +2056,15 @@ final class MobileBottomSheet {
                 float cx = x + group.getScrollX() - child.getX();
                 float cy = y + group.getScrollY() - child.getY();
                 if (cx >= 0 && cy >= 0 && cx < child.getWidth() && cy < child.getHeight()) {
-                    ScrollView nested = scrollBodyAt(child, cx, cy);
+                    View nested = scrollBodyAt(child, cx, cy);
                     if (nested != null) return nested;
                 }
             }
-            return view instanceof ScrollView ? (ScrollView) view : null;
+            return (view instanceof ScrollView
+                            || view instanceof AbsListView
+                            || view instanceof android.webkit.WebView)
+                    ? view
+                    : null;
         }
 
         private boolean hasScrollableHorizontalChild(View v, float localX, float localY) {
@@ -2197,7 +2355,9 @@ final class MobileBottomSheet {
                 heightMeasureSpec =
                         MeasureSpec.makeMeasureSpec(
                                 bound,
-                                expandableFullscreen ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+                                (expandableFullscreen || sideMode)
+                                        ? MeasureSpec.EXACTLY
+                                        : MeasureSpec.AT_MOST);
                 effectiveMax = bound;
             } else if (hMode != MeasureSpec.UNSPECIFIED) {
                 effectiveMax = hSize;

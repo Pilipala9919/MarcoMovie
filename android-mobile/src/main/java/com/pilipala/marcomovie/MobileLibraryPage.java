@@ -188,23 +188,29 @@ final class MobileLibraryPage {
 
         final boolean classicStyle = shell.isClassicChromeStyle();
         LinearLayout page = a.vertical();
+        page.setClipChildren(false);
+        page.setClipToPadding(false);
         page.setPadding(
-                padH,
+                0,
                 classicStyle
                         ? (shell.getTopDockClearancePx() + a.dp(10))
                         : (shell.getPersistentTopBarHeightPx() + a.dp(8)),
-                padH,
+                0,
                 0);
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         final ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
+        sv.setClipChildren(false);
+        sv.setClipToPadding(false);
         final LinearLayout scrollContent = a.vertical();
+        scrollContent.setClipChildren(false);
+        scrollContent.setClipToPadding(false);
         scrollContent.setPadding(
-                0,
-                a.dp(2),
-                0,
+                padH,
+                a.dp(4),
+                padH,
                 classicStyle
                         ? (shell.getBottomDockClearancePx() + a.dp(24))
                         : (a.navigationBarHeight() + a.dp(116)));
@@ -213,6 +219,8 @@ final class MobileLibraryPage {
         MobileProfile.addHeader(a, scrollContent, adaptive.libraryWideHeader);
 
         final LinearLayout overviewHost = a.vertical();
+        overviewHost.setClipChildren(false);
+        overviewHost.setClipToPadding(false);
         scrollContent.addView(overviewHost, new LinearLayout.LayoutParams(-1, -2));
 
         final LinearLayout listBody = a.vertical();
@@ -231,6 +239,7 @@ final class MobileLibraryPage {
             LinearLayout topRow = a.row();
             topRow.setTag("library-classic-header");
             topRow.setGravity(Gravity.CENTER_VERTICAL);
+            topRow.setPadding(padH, 0, padH, 0);
             TextView title = a.text("我的", 22f, p.textPrimary);
             title.setTypeface(null, Typeface.BOLD);
             topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -271,6 +280,8 @@ final class MobileLibraryPage {
         scrollContent.addView(listBody, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout scrollArea = new FrameLayout(a);
+        scrollArea.setClipChildren(false);
+        scrollArea.setClipToPadding(false);
         scrollArea.addView(sv, new FrameLayout.LayoutParams(-1, -1));
         shell.bindReturnToTop(
                 scrollArea, sv, () -> shell.updateTopBarScrolled(sv.getScrollY() > a.dp(6)));
@@ -309,15 +320,13 @@ final class MobileLibraryPage {
             if (!e.complete()) unfinishedCount++;
         }
 
-        // 1. Primary Gateway Card: 历史与收藏 (same liquid-ceramic sculpted material as Dock buttons)
+        // 1. Primary Gateway Card: 历史与收藏 (opaque porcelain/obsidian card surface, zero box-clipped shadow)
         LinearLayout heroCard = a.row();
         heroCard.setTag("library-history-favorites-entry");
         heroCard.setGravity(Gravity.CENTER_VERTICAL);
         heroCard.setPadding(a.dp(16), a.dp(15), a.dp(14), a.dp(15));
-        heroCard.setBackground(
-                new MobileTheme.SculptedActionDrawable(
-                        p.isDark, false, p.accent, MobileTheme.hairlinePx(a), a.dp(22f)));
-        UiCompat.setElevation(heroCard, a.dp(p.isDark ? 1.5f : 3f));
+        heroCard.setBackground(MobileTheme.groupedCardBg(a, 22f));
+        applySoftHubCardElevation(a, p, heroCard);
 
         LinearLayout leftCol = a.vertical();
         LinearLayout titleRow = a.row();
@@ -511,6 +520,8 @@ final class MobileLibraryPage {
         // 2. Quick 2-Tile Bento Row: 源与资源卡包 | 多端云同步
         a.gap(parent, 10);
         LinearLayout bentoRow = a.row();
+        bentoRow.setClipChildren(false);
+        bentoRow.setClipToPadding(false);
         int siteCount = (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
         String walletSub =
                 siteCount > 0 ? (siteCount + " 个片源 · 直播 · 网盘与媒体库") : "片源 · 直播 · 网盘 · 媒体库";
@@ -555,10 +566,8 @@ final class MobileLibraryPage {
         tile.setTag(tag);
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setPadding(a.dp(13), a.dp(12), a.dp(12), a.dp(12));
-        tile.setBackground(
-                new MobileTheme.SculptedActionDrawable(
-                        p.isDark, false, p.accent, MobileTheme.hairlinePx(a), a.dp(18f)));
-        UiCompat.setElevation(tile, a.dp(p.isDark ? 1.5f : 3f));
+        tile.setBackground(MobileTheme.groupedCardBg(a, 18f));
+        applySoftHubCardElevation(a, p, tile);
 
         FrameLayout badge = MobileIcons.badge(a, iconId, tint, 34, 17);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
@@ -582,6 +591,23 @@ final class MobileLibraryPage {
         MobileMotion.bindPress(tile, 0.96f);
         tile.setOnClickListener(v -> onTap.run());
         return tile;
+    }
+
+    private static void applySoftHubCardElevation(
+            MainActivity a, MobileTheme.Palette p, View card) {
+        if (card == null) return;
+        if (Build.VERSION.SDK_INT >= 21) {
+            card.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+        }
+        if (p.isDark) {
+            UiCompat.setElevation(card, 0f);
+            return;
+        }
+        UiCompat.setElevation(card, a.dp(1.5f));
+        if (Build.VERSION.SDK_INT >= 28) {
+            card.setOutlineAmbientShadowColor(0x160F172A);
+            card.setOutlineSpotShadowColor(0x1C0F172A);
+        }
     }
 
     private static LinearLayout createGroupedListCard(MainActivity a, MobileTheme.Palette p) {
@@ -1392,17 +1418,35 @@ final class MobileLibraryPage {
                                             return true;
                                         });
                             }
+                            FrameLayout posterBox = new FrameLayout(a);
+                            posterBox.setBackground(MobileTheme.subtleBg(a, 10));
+                            if (Build.VERSION.SDK_INT >= 21) {
+                                posterBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                                posterBox.setClipToOutline(true);
+                            }
+                            MobileIcons.IconView phIcon =
+                                    MobileIcons.create(
+                                            a,
+                                            MobileIcons.IC_LIVE,
+                                            16f,
+                                            MobileTheme.withAlpha(p.accent, 0x80));
+                            posterBox.addView(
+                                    phIcon,
+                                    new FrameLayout.LayoutParams(
+                                            a.dp(18), a.dp(18), Gravity.CENTER));
                             ImageView pic = new ImageView(a);
                             pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                            pic.setBackground(MobileTheme.subtleBg(a, 10));
-                            pic.setClipToOutline(true);
-                            if (ce.posterUrl != null && !ce.posterUrl.isEmpty()) {
-                                a.poster(ce.posterUrl, pic);
+                            posterBox.addView(pic, new FrameLayout.LayoutParams(-1, -1));
+                            if (ce.posterUrl != null && !ce.posterUrl.trim().isEmpty()) {
+                                phIcon.setVisibility(View.GONE);
+                                a.poster(ce.posterUrl.trim(), pic);
+                            } else {
+                                resolveCalendarEntryPosterAsync(a, ce.title, pic, phIcon);
                             }
                             LinearLayout.LayoutParams pLp =
                                     new LinearLayout.LayoutParams(a.dp(50), a.dp(70));
                             pLp.rightMargin = a.dp(12);
-                            row.addView(pic, pLp);
+                            row.addView(posterBox, pLp);
 
                             LinearLayout info = a.vertical();
                             TextView t = a.text(ce.title, 14.5f, p.textPrimary);
@@ -1473,6 +1517,251 @@ final class MobileLibraryPage {
                 };
         status.setOnClickListener(v -> fetch.run());
         fetch.run();
+    }
+
+    private static final String PREF_CALENDAR_POSTERS = "follow_calendar_posters_v1";
+    private static final java.util.Map<String, String> CALENDAR_POSTER_MEM =
+            java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                java.util.Map.Entry<String, String> eldest) {
+                            return size() > 160;
+                        }
+                    });
+    private static final java.util.Set<String> CALENDAR_POSTER_IN_FLIGHT =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    private static String normalizeCalendarWorkKey(String title) {
+        if (title == null) return "";
+        return title.trim()
+                .replaceAll("[《》【】\\[\\]()（）\\s·:：-]+", "")
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private static String findLocalPosterForTitle(MainActivity a, String rawTitle) {
+        String key = normalizeCalendarWorkKey(rawTitle);
+        if (key.isEmpty() || a == null || a.prefs == null) return "";
+        String bestPartial = "";
+        List<WatchHistory.Entry> hist =
+                WatchHistory.read(a.prefs.getString(Prefs.WATCH_HISTORY, "[]"));
+        for (int i = 0; i < hist.size(); i++) {
+            WatchHistory.Entry e = hist.get(i);
+            if (e == null || e.poster == null || e.poster.trim().isEmpty()) continue;
+            String hk = normalizeCalendarWorkKey(e.title);
+            if (hk.equals(key)) return e.poster.trim();
+            if (bestPartial.isEmpty() && !hk.isEmpty() && (hk.contains(key) || key.contains(hk))) {
+                bestPartial = e.poster.trim();
+            }
+        }
+        List<Favorites.Entry> favs = Favorites.read(a.prefs.getString(Prefs.FAVORITES, "[]"));
+        for (int i = 0; i < favs.size(); i++) {
+            Favorites.Entry f = favs.get(i);
+            if (f == null || f.poster == null || f.poster.trim().isEmpty()) continue;
+            String fk = normalizeCalendarWorkKey(f.title);
+            if (fk.equals(key)) return f.poster.trim();
+            if (bestPartial.isEmpty() && !fk.isEmpty() && (fk.contains(key) || key.contains(fk))) {
+                bestPartial = f.poster.trim();
+            }
+        }
+        return bestPartial;
+    }
+
+    private static String readPersistedCalendarPoster(MainActivity a, String key) {
+        if (a == null || a.privateMode || key.isEmpty()) return "";
+        synchronized (CALENDAR_POSTER_MEM) {
+            String mem = CALENDAR_POSTER_MEM.get(key);
+            if (mem != null && !mem.isEmpty()) return mem;
+            try {
+                org.json.JSONObject obj =
+                        new org.json.JSONObject(
+                                a.mobilePrefs().getString(PREF_CALENDAR_POSTERS, "{}"));
+                String url = obj.optString(key, "").trim();
+                if (!url.isEmpty()) {
+                    CALENDAR_POSTER_MEM.put(key, url);
+                    return url;
+                }
+            } catch (Throwable ignored) {
+            }
+            return "";
+        }
+    }
+
+    private static void persistCalendarPoster(MainActivity a, String key, String url) {
+        if (a == null || a.privateMode || key.isEmpty() || url == null || url.trim().isEmpty()) {
+            return;
+        }
+        String clean = url.trim();
+        synchronized (CALENDAR_POSTER_MEM) {
+            CALENDAR_POSTER_MEM.put(key, clean);
+            try {
+                org.json.JSONObject obj =
+                        new org.json.JSONObject(
+                                a.mobilePrefs().getString(PREF_CALENDAR_POSTERS, "{}"));
+                obj.put(key, clean);
+                a.mobilePrefs().edit().putString(PREF_CALENDAR_POSTERS, obj.toString()).apply();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String fetchRemoteCalendarPosterBlocking(MainActivity a, String rawTitle) {
+        if (a == null || a.privateMode) return "";
+        String q = rawTitle == null ? "" : rawTitle.trim();
+        if (q.isEmpty()) return "";
+        // 1. TMDB search (if allowed for artwork)
+        if (a != null && !a.privateMode && TmdbService.isAllowedForArtwork(a)) {
+            try {
+                String enc = java.net.URLEncoder.encode(q, "UTF-8");
+                org.json.JSONObject res =
+                        TmdbService.studioJson(
+                                a,
+                                "/search/multi?language=zh-CN&include_adult=false&query=" + enc);
+                org.json.JSONArray results = res == null ? null : res.optJSONArray("results");
+                if (results != null) {
+                    for (int i = 0; i < results.length(); i++) {
+                        org.json.JSONObject r = results.optJSONObject(i);
+                        if (r == null || "person".equalsIgnoreCase(r.optString("media_type", ""))) {
+                            continue;
+                        }
+                        String pPath = r.optString("poster_path", "").trim();
+                        if (!pPath.isEmpty()) {
+                            return TmdbService.imageUrl(a, pPath, "w500");
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // 2. Douban subject_suggest JSON endpoint (fast, covers Chinese drama & donghua)
+        java.net.HttpURLConnection conn = null;
+        try {
+            String url =
+                    "https://movie.douban.com/j/subject_suggest?q="
+                            + java.net.URLEncoder.encode(q, "UTF-8");
+            conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/122.0 Mobile Safari/537.36");
+            conn.setRequestProperty("Referer", "https://movie.douban.com/");
+            if (conn.getResponseCode() == 200) {
+                java.io.InputStream in = conn.getInputStream();
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                in.close();
+                org.json.JSONArray arr = new org.json.JSONArray(bos.toString("UTF-8"));
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject item = arr.optJSONObject(i);
+                    if (item == null) continue;
+                    String img = item.optString("img", "").trim();
+                    if (!img.isEmpty()) {
+                        return MobileCastAvatarService.upgradeToHdPhotoUrl(img, false);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        // 3. Bangumi subject search fallback (great for Chinese 3D donghua like 大主宰/沧元图/斗罗大陆)
+        java.net.HttpURLConnection bgmConn = null;
+        try {
+            String bgmUrl =
+                    "https://api.bgm.tv/search/subject/"
+                            + java.net.URLEncoder.encode(q, "UTF-8")
+                            + "?type=2&responseGroup=small&max_results=3";
+            bgmConn = (java.net.HttpURLConnection) new java.net.URL(bgmUrl).openConnection();
+            bgmConn.setConnectTimeout(4500);
+            bgmConn.setReadTimeout(4500);
+            bgmConn.setRequestProperty("User-Agent", "MarcoMovie/AndroidMobile");
+            bgmConn.setRequestProperty("Accept", "application/json");
+            if (bgmConn.getResponseCode() == 200) {
+                java.io.InputStream in = bgmConn.getInputStream();
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                in.close();
+                org.json.JSONObject root = new org.json.JSONObject(bos.toString("UTF-8"));
+                org.json.JSONArray list = root.optJSONArray("list");
+                if (list != null) {
+                    for (int i = 0; i < list.length(); i++) {
+                        org.json.JSONObject item = list.optJSONObject(i);
+                        org.json.JSONObject images =
+                                item != null ? item.optJSONObject("images") : null;
+                        if (images == null) continue;
+                        String img =
+                                images.optString(
+                                                "large",
+                                                images.optString(
+                                                        "common", images.optString("medium", "")))
+                                        .trim();
+                        if (!img.isEmpty()) return img;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (bgmConn != null) {
+                try {
+                    bgmConn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return "";
+    }
+
+    private static void resolveCalendarEntryPosterAsync(
+            final MainActivity a,
+            final String rawTitle,
+            final ImageView pic,
+            final View placeholder) {
+        final String key = normalizeCalendarWorkKey(rawTitle);
+        if (a == null || pic == null || key.isEmpty()) return;
+        pic.setTag(key);
+        String cached = readPersistedCalendarPoster(a, key);
+        if (cached.isEmpty()) {
+            cached = findLocalPosterForTitle(a, rawTitle);
+            if (!cached.isEmpty()) {
+                persistCalendarPoster(a, key, cached);
+            }
+        }
+        if (!cached.isEmpty()) {
+            if (placeholder != null) placeholder.setVisibility(View.GONE);
+            a.poster(cached, pic);
+            return;
+        }
+        if (a.privateMode) return;
+        if (!CALENDAR_POSTER_IN_FLIGHT.add(key)) return;
+        a.artwork.execute(
+                () -> {
+                    try {
+                        final String fetched = fetchRemoteCalendarPosterBlocking(a, rawTitle);
+                        if (!fetched.isEmpty()) {
+                            persistCalendarPoster(a, key, fetched);
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing() || !key.equals(pic.getTag())) return;
+                                        if (placeholder != null) {
+                                            placeholder.setVisibility(View.GONE);
+                                        }
+                                        a.poster(fetched, pic);
+                                    });
+                        }
+                    } finally {
+                        CALENDAR_POSTER_IN_FLIGHT.remove(key);
+                    }
+                });
     }
 
     private static org.json.JSONObject savedSchedule(MainActivity a) {

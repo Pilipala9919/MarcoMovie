@@ -1,10 +1,18 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
@@ -1606,11 +1614,328 @@ final class LiveController {
     }
 
     static void chooseLiveChannel(MainActivity a) {
-        if (a.liveSession == null) return;
+        if (a == null || a.liveSession == null || a.liveSession.channels.isEmpty()) return;
+        if (!a.isTvDevice()) {
+            showMobileVirtualizedLiveChannelDrawer(a);
+            return;
+        }
         String[] labels = new String[a.liveSession.channels.size()];
         for (int i = 0; i < labels.length; i++)
             labels[i] = (i + 1) + " · " + a.liveSession.channels.get(i).name;
         a.playbackControls.choose("选择频道", labels, a.liveSession.index, i -> tuneLive(a, i, 0));
+    }
+
+    /**
+     * Zero-jank O(1)-view recycled two-pane Live TV channel drawer for fullscreen mobile playback.
+     * Eliminates inflating thousands of channel views on the UI thread when opening the channel bar.
+     */
+    private static void showMobileVirtualizedLiveChannelDrawer(final MainActivity a) {
+        final LiveSession session = a.liveSession;
+        if (session == null || session.channels.isEmpty()) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final int accent = p.accent;
+        final java.util.IdentityHashMap<LiveCatalog.Channel, Integer> globalIdxMap =
+                new java.util.IdentityHashMap<>(session.channels.size());
+        for (int i = 0; i < session.channels.size(); i++) {
+            globalIdxMap.put(session.channels.get(i), i);
+        }
+
+        final java.util.List<String> groupNames = new java.util.ArrayList<>();
+        final java.util.List<java.util.List<LiveCatalog.Channel>> groupLists =
+                new java.util.ArrayList<>();
+        if (session.catalog != null && session.catalog.groups != null) {
+            for (int gi = 0; gi < session.catalog.groups.size(); gi++) {
+                LiveCatalog.Group g = session.catalog.groups.get(gi);
+                if (g == null || g.channels == null || g.channels.isEmpty()) continue;
+                java.util.List<LiveCatalog.Channel> playable =
+                        new java.util.ArrayList<>(g.channels.size());
+                for (int ci = 0; ci < g.channels.size(); ci++) {
+                    LiveCatalog.Channel ch = g.channels.get(ci);
+                    if (ch != null && !ch.streams.isEmpty()) playable.add(ch);
+                }
+                if (!playable.isEmpty()) {
+                    String gn = (g.name == null || g.name.trim().isEmpty()) ? "默认分组" : g.name.trim();
+                    groupNames.add(gn);
+                    groupLists.add(playable);
+                }
+            }
+        }
+        if (groupLists.isEmpty()) {
+            groupNames.add("全部频道");
+            groupLists.add(session.channels);
+        }
+
+        final LiveCatalog.Channel activeCh = session.activeChannel();
+        int initialGroup = 0;
+        int initialPosInGroup = 0;
+        if (activeCh != null) {
+            for (int gi = 0; gi < groupLists.size(); gi++) {
+                int idx = groupLists.get(gi).indexOf(activeCh);
+                if (idx >= 0) {
+                    initialGroup = gi;
+                    initialPosInGroup = idx;
+                    break;
+                }
+            }
+        }
+        final int[] selectedGroup = {initialGroup};
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+
+        LinearLayout root = a.row();
+        root.setTag("virtualized-sheet-panel");
+        int portraitH =
+                Math.max(a.dp(260), Math.min(a.dp(440), Math.round(a.windowHeight() * 0.58f)));
+        root.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        a.isPortrait() ? portraitH : ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final ListView groupLv = new ListView(a);
+        groupLv.setDivider(null);
+        groupLv.setDividerHeight(0);
+        groupLv.setVerticalScrollBarEnabled(false);
+        groupLv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        groupLv.setCacheColorHint(Color.TRANSPARENT);
+        groupLv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        final ListView channelLv = new ListView(a);
+        channelLv.setDivider(null);
+        channelLv.setDividerHeight(0);
+        channelLv.setVerticalScrollBarEnabled(false);
+        channelLv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        channelLv.setCacheColorHint(Color.TRANSPARENT);
+        channelLv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+
+        final LiveEpgService.Guide guide = session.epgGuide;
+        final long nowMs = System.currentTimeMillis();
+
+        final BaseAdapter channelAdapter =
+                new BaseAdapter() {
+                    @Override
+                    public int getCount() {
+                        return groupLists.get(selectedGroup[0]).size();
+                    }
+
+                    @Override
+                    public Object getItem(int position) {
+                        return groupLists.get(selectedGroup[0]).get(position);
+                    }
+
+                    @Override
+                    public long getItemId(int position) {
+                        return position;
+                    }
+
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        LinearLayout row;
+                        TextView numTv;
+                        TextView nameTv;
+                        TextView subTv;
+                        TextView badgeTv;
+                        if (convertView instanceof LinearLayout
+                                && "live-ch-vrow".equals(convertView.getTag())) {
+                            row = (LinearLayout) convertView;
+                            numTv = (TextView) row.getChildAt(0);
+                            LinearLayout mid = (LinearLayout) row.getChildAt(1);
+                            nameTv = (TextView) mid.getChildAt(0);
+                            subTv = (TextView) mid.getChildAt(1);
+                            badgeTv = (TextView) row.getChildAt(2);
+                        } else {
+                            row = a.row();
+                            row.setTag("live-ch-vrow");
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            row.setMinimumHeight(a.dp(48));
+                            row.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
+
+                            numTv = a.text("", 12f, 0x99F3F5F9);
+                            numTv.setSingleLine(true);
+                            numTv.setMinWidth(a.dp(30));
+                            row.addView(numTv, new LinearLayout.LayoutParams(-2, -2));
+
+                            LinearLayout mid = a.vertical();
+                            nameTv = a.text("", 14f, 0xFFF3F5F9);
+                            nameTv.setSingleLine(true);
+                            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                            mid.addView(nameTv);
+
+                            subTv = a.text("", 11f, 0x99D1D5DB);
+                            subTv.setSingleLine(true);
+                            subTv.setEllipsize(TextUtils.TruncateAt.END);
+                            subTv.setPadding(0, a.dp(2), 0, 0);
+                            mid.addView(subTv);
+
+                            LinearLayout.LayoutParams mlp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            mlp.leftMargin = a.dp(6);
+                            mlp.rightMargin = a.dp(6);
+                            row.addView(mid, mlp);
+
+                            badgeTv = a.text("", 10.5f, 0xB8F3F5F9);
+                            badgeTv.setSingleLine(true);
+                            badgeTv.setPadding(a.dp(7), a.dp(2), a.dp(7), a.dp(2));
+                            row.addView(badgeTv, new LinearLayout.LayoutParams(-2, -2));
+                        }
+
+                        LiveCatalog.Channel ch = groupLists.get(selectedGroup[0]).get(position);
+                        Integer gIdxObj = globalIdxMap.get(ch);
+                        int gIdx = gIdxObj != null ? gIdxObj : position;
+                        boolean active = (gIdx == session.index);
+
+                        numTv.setText(String.valueOf(gIdx + 1));
+                        numTv.setTextColor(active ? accent : 0x8CF3F5F9);
+                        numTv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+
+                        nameTv.setText(ch.name == null ? "" : ch.name);
+                        nameTv.setTextColor(active ? Color.WHITE : 0xFFF3F5F9);
+                        nameTv.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+
+                        String epgText = "";
+                        if (guide != null) {
+                            LiveEpgService.Program prog =
+                                    guide.currentProgram(
+                                            ch.id, ch.options.get("tvg-name"), ch.name, nowMs);
+                            if (prog != null && prog.title != null) epgText = prog.title.trim();
+                        }
+                        if (epgText.isEmpty() && ch.options.get("epg") != null) {
+                            epgText = ch.options.get("epg").trim();
+                        }
+                        if (!epgText.isEmpty()) {
+                            subTv.setText(epgText);
+                            subTv.setVisibility(View.VISIBLE);
+                        } else {
+                            subTv.setVisibility(View.GONE);
+                        }
+
+                        if (active) {
+                            badgeTv.setText("播放中");
+                            badgeTv.setTextColor(accent);
+                            GradientDrawable pill = new GradientDrawable();
+                            pill.setColor(MobileTheme.withAlpha(accent, 0x33));
+                            pill.setCornerRadius(a.dp(999f));
+                            badgeTv.setBackground(pill);
+                            badgeTv.setVisibility(View.VISIBLE);
+                        } else if (ch.streams.size() > 1) {
+                            badgeTv.setText(ch.streams.size() + "源");
+                            badgeTv.setTextColor(0x99F3F5F9);
+                            GradientDrawable pill = new GradientDrawable();
+                            pill.setColor(0x18FFFFFF);
+                            pill.setCornerRadius(a.dp(999f));
+                            badgeTv.setBackground(pill);
+                            badgeTv.setVisibility(View.VISIBLE);
+                        } else {
+                            badgeTv.setVisibility(View.GONE);
+                        }
+
+                        if (active) {
+                            GradientDrawable activeBg = new GradientDrawable();
+                            activeBg.setColor(MobileTheme.withAlpha(accent, 0x26));
+                            activeBg.setCornerRadius(a.dp(12f));
+                            activeBg.setStroke(
+                                    MobileTheme.hairlinePx(a),
+                                    MobileTheme.withAlpha(accent, 0x72));
+                            row.setBackground(activeBg);
+                        } else {
+                            row.setBackground(null);
+                        }
+                        return row;
+                    }
+                };
+
+        final BaseAdapter groupAdapter =
+                new BaseAdapter() {
+                    @Override
+                    public int getCount() {
+                        return groupNames.size();
+                    }
+
+                    @Override
+                    public Object getItem(int position) {
+                        return groupNames.get(position);
+                    }
+
+                    @Override
+                    public long getItemId(int position) {
+                        return position;
+                    }
+
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        TextView tv;
+                        if (convertView instanceof TextView) {
+                            tv = (TextView) convertView;
+                        } else {
+                            tv = a.text("", 12.8f, 0xCCF3F5F9);
+                            tv.setSingleLine(true);
+                            tv.setEllipsize(TextUtils.TruncateAt.END);
+                            tv.setGravity(Gravity.CENTER_VERTICAL);
+                            tv.setMinimumHeight(a.dp(42));
+                            tv.setPadding(a.dp(10), a.dp(8), a.dp(8), a.dp(8));
+                        }
+                        boolean sel = (position == selectedGroup[0]);
+                        tv.setText(groupNames.get(position));
+                        tv.setTextColor(sel ? Color.WHITE : 0xA8F3F5F9);
+                        tv.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+                        if (sel) {
+                            GradientDrawable bg = new GradientDrawable();
+                            bg.setColor(MobileTheme.withAlpha(accent, 0x36));
+                            bg.setCornerRadius(a.dp(11f));
+                            tv.setBackground(bg);
+                        } else {
+                            tv.setBackground(null);
+                        }
+                        return tv;
+                    }
+                };
+
+        groupLv.setAdapter(groupAdapter);
+        channelLv.setAdapter(channelAdapter);
+
+        groupLv.setOnItemClickListener(
+                (parent, view, position, id) -> {
+                    if (selectedGroup[0] == position) return;
+                    selectedGroup[0] = position;
+                    groupAdapter.notifyDataSetChanged();
+                    channelAdapter.notifyDataSetChanged();
+                    channelLv.setSelection(0);
+                });
+        channelLv.setOnItemClickListener(
+                (parent, view, position, id) -> {
+                    LiveCatalog.Channel ch = groupLists.get(selectedGroup[0]).get(position);
+                    Integer gIdx = globalIdxMap.get(ch);
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    if (gIdx != null) tuneLive(a, gIdx, 0);
+                });
+
+        if (groupLists.size() > 1) {
+            root.addView(
+                    groupLv,
+                    new LinearLayout.LayoutParams(
+                            a.dp(96), ViewGroup.LayoutParams.MATCH_PARENT));
+            View sep = new View(a);
+            sep.setBackgroundColor(0x1EFFFFFF);
+            LinearLayout.LayoutParams slp =
+                    new LinearLayout.LayoutParams(
+                            MobileTheme.hairlinePx(a), ViewGroup.LayoutParams.MATCH_PARENT);
+            slp.leftMargin = a.dp(6);
+            slp.rightMargin = a.dp(6);
+            root.addView(sep, slp);
+        }
+        root.addView(
+                channelLv,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        final int scrollGrp = initialGroup;
+        final int scrollCh = initialPosInGroup;
+        handleRef[0] =
+                MobileBottomSheet.showPlayerHandle(
+                        a, "选择频道 (" + session.channels.size() + ")", root, true);
+        if (groupLists.size() > 1 && scrollGrp > 0) {
+            groupLv.post(() -> groupLv.setSelection(Math.max(0, scrollGrp - 2)));
+        }
+        if (scrollCh > 0) {
+            channelLv.post(() -> channelLv.setSelection(Math.max(0, scrollCh - 2)));
+        }
     }
 
     static void chooseLiveStream(MainActivity a) {

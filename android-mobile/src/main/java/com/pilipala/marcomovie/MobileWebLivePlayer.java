@@ -1691,13 +1691,7 @@ final class MobileWebLivePlayer {
                 teardownFast();
             }
             a.applyMobileSystemBars(false);
-            float swDp = 360f;
-            try {
-                float d = Math.max(1f, a.getResources().getDisplayMetrics().density);
-                swDp = Math.min(a.windowWidth(), a.windowHeight()) / d;
-            } catch (Throwable ignored) {
-            }
-            boolean restorePortrait = swDp < 600f;
+            boolean restorePortrait = a.shouldLockPortraitOnPlayerExit();
             a.setRequestedOrientation(
                     restorePortrait
                             ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT

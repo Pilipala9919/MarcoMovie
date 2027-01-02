@@ -2836,12 +2836,73 @@ public final class MainActivity extends Activity {
         }
     }
 
+    static boolean isNaturalLandscapeMetrics(int rotation, int widthPx, int heightPx) {
+        if (widthPx <= 0 || heightPx <= 0) return false;
+        boolean rotatedQuarterTurn =
+                rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        return rotatedQuarterTurn ? (heightPx > widthPx) : (widthPx >= heightPx);
+    }
+
+    static boolean isNaturalLandscapeDevice(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            Display display = wm != null ? wm.getDefaultDisplay() : null;
+            if (display == null) return false;
+            int rotation = display.getRotation();
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            if (Build.VERSION.SDK_INT >= 17) {
+                display.getRealMetrics(dm);
+            } else {
+                display.getMetrics(dm);
+            }
+            return isNaturalLandscapeMetrics(rotation, dm.widthPixels, dm.heightPixels);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean shouldTemporaryLockPortraitOnPlayerExit(
+            boolean isTv,
+            boolean isTabletOrFoldable,
+            boolean isNaturalLandscape,
+            boolean preFullscreenPortrait,
+            float smallestWidthDp) {
+        return !isTv
+                && !isTabletOrFoldable
+                && !isNaturalLandscape
+                && preFullscreenPortrait
+                && smallestWidthDp > 0f
+                && smallestWidthDp < 600f;
+    }
+
+    boolean shouldLockPortraitOnPlayerExit() {
+        int swDp = 360;
+        boolean tv = false;
+        boolean tabOrFold = false;
+        boolean natLand = false;
+        try {
+            tv = isTvDevice();
+            if (getResources() != null && getResources().getConfiguration() != null) {
+                int cfgSw = getResources().getConfiguration().smallestScreenWidthDp;
+                if (cfgSw > 0) swDp = cfgSw;
+            }
+            tabOrFold = MobileRootShell.isTabletOrFoldable(this);
+            natLand = isNaturalLandscapeDevice(this);
+        } catch (Throwable ignored) {
+        }
+        return shouldTemporaryLockPortraitOnPlayerExit(
+                tv,
+                tabOrFold,
+                natLand,
+                PlaybackController.isPreFullscreenPortrait(this),
+                swDp);
+    }
+
     void unlockPortraitThenRestoreUserOrientation() {
         if (isTvDevice()) return;
         cancelPendingOrientationUnlock();
-        int swDp = getResources().getConfiguration().smallestScreenWidthDp;
-        boolean phoneViewport = swDp > 0 && swDp < 600;
-        if (phoneViewport) {
+        if (shouldLockPortraitOnPlayerExit()) {
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             if (usableWidth > usableHeight && usableHeight > 0) {
                 int tmp = usableWidth;

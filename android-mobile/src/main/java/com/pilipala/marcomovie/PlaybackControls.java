@@ -76,6 +76,10 @@ final class PlaybackControls {
     private TextView mobileSpeedLabel;
     private LinearLayout mobileSpeedPill;
     private TextView mobileKernelLabel;
+    private LinearLayout mobileSetIntroPill;
+    private TextView mobileSetIntroLabel;
+    private LinearLayout mobileSetOutroPill;
+    private TextView mobileSetOutroLabel;
     Button lastFocusedModernButton;
     TextView buttonTooltip;
     private TooltipBubbleDrawable buttonTooltipBg;
@@ -1859,7 +1863,47 @@ final class PlaybackControls {
     }
 
     private LinearLayout buildMobileCustomDeckPill(String key, boolean live) {
-        if ("episodes".equals(key)) {
+        if ("set-intro".equals(key)) {
+            TextView[] holder = new TextView[1];
+            LinearLayout pill =
+                    buildMobileDeckPill(
+                            key,
+                            "片头",
+                            0,
+                            holder,
+                            () -> recordMobileSeriesSkipNow(true));
+            pill.setOnLongClickListener(
+                    v -> {
+                        if (a.touchPlayerGesture != null) {
+                            a.touchPlayerGesture.cancelActiveGesture();
+                        }
+                        openSkipEditDialog(true);
+                        return true;
+                    });
+            mobileSetIntroPill = pill;
+            mobileSetIntroLabel = holder[0];
+            return pill;
+        } else if ("set-outro".equals(key)) {
+            TextView[] holder = new TextView[1];
+            LinearLayout pill =
+                    buildMobileDeckPill(
+                            key,
+                            "片尾",
+                            0,
+                            holder,
+                            () -> recordMobileSeriesSkipNow(false));
+            pill.setOnLongClickListener(
+                    v -> {
+                        if (a.touchPlayerGesture != null) {
+                            a.touchPlayerGesture.cancelActiveGesture();
+                        }
+                        openSkipEditDialog(false);
+                        return true;
+                    });
+            mobileSetOutroPill = pill;
+            mobileSetOutroLabel = holder[0];
+            return pill;
+        } else if ("episodes".equals(key)) {
             return buildMobileDeckPill(
                     key,
                     live ? "频道" : "选集",
@@ -2254,6 +2298,10 @@ final class PlaybackControls {
             mobileSpeedLabel = null;
             mobileSpeedPill = null;
             mobileKernelLabel = null;
+            mobileSetIntroPill = null;
+            mobileSetIntroLabel = null;
+            mobileSetOutroPill = null;
+            mobileSetOutroLabel = null;
             for (int i = 0; i < keys.size(); i++) {
                 String key = keys.get(i);
                 LinearLayout pill = buildMobileCustomDeckPill(key, live);
@@ -4326,6 +4374,45 @@ final class PlaybackControls {
                             }));
         }
         addMoreGroupCard(body, visualRows);
+
+        addMoreSectionLabel(body, "HDR 与色彩修复");
+        List<View> hdrRows = new ArrayList<>();
+        boolean hdrBoostOn = a.mobilePrefs().getBoolean(Prefs.HDR_BRIGHT_BOOST, true);
+        hdrRows.add(
+                buildMobileMoreToggleRow(
+                        MobileIcons.IC_SPARKLE,
+                        "HDR 画面增强提亮",
+                        hdrBoostOn,
+                        on -> {
+                            a.mobilePrefs().edit().putBoolean(Prefs.HDR_BRIGHT_BOOST, on).apply();
+                            if (a.player instanceof MpvPlayer) {
+                                ((MpvPlayer) a.player).setHdrBrightBoost(on);
+                            }
+                            a.toast(on ? "已开启 HDR 画面增强提亮" : "已恢复标准参考峰值亮度");
+                        }));
+        boolean sdrToHdrOn = a.mobilePrefs().getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+        hdrRows.add(
+                buildMobileMoreToggleRow(
+                        MobileIcons.IC_PALETTE,
+                        "SDR 转 HDR 模式",
+                        sdrToHdrOn,
+                        on -> applyMobileSdrToHdrToggle(on)));
+        if (!live) {
+            final String curSiteKey = site != null && site.key != null ? site.key : "";
+            final String curVidKey = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
+            boolean forceDoviFixNow =
+                    MpvPlayer.isVideoForceDoviTranscodeFix(curSiteKey, curVidKey)
+                            || (resolved != null
+                                    && resolved.media != null
+                                    && resolved.media.optBoolean("_forceDoviTranscodeFix"));
+            hdrRows.add(
+                    buildMobileMoreToggleRow(
+                            MobileIcons.IC_FILTER,
+                            "修复本片杜比转码紫绿偏色",
+                            forceDoviFixNow,
+                            on -> applyMobileDoviTranscodeFixToggle(on)));
+        }
+        addMoreGroupCard(body, hdrRows);
 
         if (!live) {
             List<View> assistRows = new ArrayList<>();
@@ -6696,6 +6783,60 @@ final class PlaybackControls {
     }
 
     void pictureEffect() {
+        if (!a.isTvDevice()) {
+            boolean sdrToHdrOn = a.mobilePrefs().getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+            boolean hdrBoostOn = a.mobilePrefs().getBoolean(Prefs.HDR_BRIGHT_BOOST, true);
+            String curSiteKey = site != null && site.key != null ? site.key : "";
+            String curVidKey = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
+            boolean doviFixOn =
+                    MpvPlayer.isVideoForceDoviTranscodeFix(curSiteKey, curVidKey)
+                            || (resolved != null
+                                    && resolved.media != null
+                                    && resolved.media.optBoolean("_forceDoviTranscodeFix"));
+            String[] items =
+                    new String[] {
+                        "原始画面",
+                        "明亮",
+                        "影院",
+                        "柔和",
+                        "SDR 转 HDR 模式 · " + (sdrToHdrOn ? "已开启" : "已关闭"),
+                        "HDR 画面增强提亮 · " + (hdrBoostOn ? "已开启" : "已关闭"),
+                        "杜比转码紫绿偏色修复 · " + (doviFixOn ? "本片已开启" : "点击开启")
+                    };
+            choose(
+                    "画面色彩与 HDR",
+                    items,
+                    a.prefs.getInt(Prefs.PICTURE_EFFECT, 0),
+                    i -> {
+                        if (i >= 0 && i <= 3) {
+                            if (i > 0 && !surface.supportsPicture()) {
+                                message("当前使用硬件保真输出，保留原始色彩；可在播放器设置切换兼容输出或 MPV 内核。");
+                                return;
+                            }
+                            boolean sdrHdr =
+                                    a.mobilePrefs().getBoolean(Prefs.SDR_TO_HDR_ENABLED, false)
+                                            && !(a.player instanceof MpvPlayer)
+                                            && (a.player == null || !a.player.isHdrVideo());
+                            PlaybackEffects.picture(surface, i, sdrHdr);
+                            a.prefs.edit().putInt(Prefs.PICTURE_EFFECT, i).apply();
+                        } else if (i == 4) {
+                            applyMobileSdrToHdrToggle(!sdrToHdrOn);
+                        } else if (i == 5) {
+                            boolean nextBoost = !hdrBoostOn;
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putBoolean(Prefs.HDR_BRIGHT_BOOST, nextBoost)
+                                    .apply();
+                            if (a.player instanceof MpvPlayer) {
+                                ((MpvPlayer) a.player).setHdrBrightBoost(nextBoost);
+                            }
+                            a.toast(nextBoost ? "已开启 HDR 画面增强提亮" : "已恢复标准参考峰值亮度");
+                        } else if (i == 6) {
+                            applyMobileDoviTranscodeFixToggle(!doviFixOn);
+                        }
+                    });
+            return;
+        }
         choose(
                 "画面色彩",
                 new String[] {"原始画面", "明亮", "影院", "柔和"},
@@ -6708,6 +6849,103 @@ final class PlaybackControls {
                     PlaybackEffects.picture(surface, i);
                     a.prefs.edit().putInt(Prefs.PICTURE_EFFECT, i).apply();
                 });
+    }
+
+    private void applyMobileSdrToHdrToggle(boolean on) {
+        a.mobilePrefs().edit().putBoolean(Prefs.SDR_TO_HDR_ENABLED, on).apply();
+        boolean isHdr = a.player != null && a.player.isHdrVideo();
+        VideoOutput.setWindowWideColorGamutMode(a, on && !isHdr);
+        if (a.player instanceof MpvPlayer) {
+            ((MpvPlayer) a.player).setSdrToHdrEnabled(on);
+        } else if (surface != null && surface.supportsPicture()) {
+            PlaybackEffects.picture(
+                    surface, a.prefs.getInt(Prefs.PICTURE_EFFECT, 0), on && !isHdr);
+        } else if (on && MpvPlayer.isAvailable() && resolved != null && a.player != null) {
+            int pos = a.prepared ? Math.max(0, a.player.getCurrentPosition()) : 0;
+            try {
+                if (resolved.media == null) resolved.media = new org.json.JSONObject();
+                resolved.media.put(PlaybackController.MEDIA_KEY_TRY_MPV_FALLBACK, true);
+            } catch (Exception ignored) {
+            }
+            PlaybackController.swapFullscreenPlayerInPlace(a, site, video, resolved, pos, false);
+        }
+        a.toast(on ? "已开启 SDR 转 HDR 增强模式（仅对 SDR 片源生效）" : "已关闭 SDR 转 HDR 模式");
+    }
+
+    private void applyMobileDoviTranscodeFixToggle(boolean on) {
+        String curSiteKey = site != null && site.key != null ? site.key : "";
+        String curVidKey = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
+        MpvPlayer.setVideoForceDoviTranscodeFix(curSiteKey, curVidKey, on);
+        if (resolved != null && resolved.media != null) {
+            try {
+                if (on) resolved.media.put("_forceDoviTranscodeFix", true);
+                else resolved.media.remove("_forceDoviTranscodeFix");
+            } catch (Exception ignored) {
+            }
+        }
+        if (a.activeEpisode != null && a.activeEpisode.media != null) {
+            try {
+                if (on) a.activeEpisode.media.put("_forceDoviTranscodeFix", true);
+                else a.activeEpisode.media.remove("_forceDoviTranscodeFix");
+            } catch (Exception ignored) {
+            }
+        }
+        if (a.player instanceof MpvPlayer) {
+            ((MpvPlayer) a.player).setManualVideoDoviTranscodeFix(on);
+            a.toast(on ? "已开启本片杜比紫绿偏色修复" : "已关闭本片杜比紫绿偏色修复");
+        } else if (on && MpvPlayer.isAvailable() && resolved != null) {
+            int pos = a.prepared && a.player != null ? Math.max(0, a.player.getCurrentPosition()) : 0;
+            try {
+                if (resolved.media == null) resolved.media = new org.json.JSONObject();
+                resolved.media.put(PlaybackController.MEDIA_KEY_TRY_MPV_FALLBACK, true);
+                resolved.media.put("_forceDoviTranscodeFix", true);
+            } catch (Exception ignored) {
+            }
+            a.toast("正在切换 MPV 内核修复本片杜比紫绿偏色…");
+            PlaybackController.swapFullscreenPlayerInPlace(a, site, video, resolved, pos, false);
+        } else {
+            a.toast(on ? "已记录本片杜比偏色修复（切换 MPV 内核后生效）" : "已关闭本片杜比紫绿偏色修复");
+        }
+    }
+
+    private void recordMobileSeriesSkipNow(boolean intro) {
+        if (site == null || "live".equals(site.key) || video == null) {
+            a.toast("当前内容不支持记录剧集片头片尾");
+            return;
+        }
+        if (a.player == null || !a.prepared) {
+            a.toast("视频尚未就绪，长按「" + (intro ? "片头" : "片尾") + "」可手动设置");
+            return;
+        }
+        int curPos = a.player.getCurrentPosition();
+        int curDur = a.player.getDuration();
+        if (curPos <= 0) {
+            a.toast("当前处于 00:00，请播放至目标位置后点击，或长按手动微调");
+            return;
+        }
+        int sec = captureSkipSecondsFromPlayback(intro, curPos, curDur);
+        if (sec < 0) {
+            a.toast("当前距片尾超过 20 分钟，请临近片尾点击，或长按手动设置");
+            return;
+        }
+        setVideoSkip(a, site, video, intro, sec);
+        if (!intro && sec > 0) {
+            // Suppress immediate outro trigger on the current episode right under the user's
+            // finger; subsequent episodes apply the recorded series outro automatically.
+            outroSkipCancelledForEpisode = true;
+        }
+        refreshMarkerPlaybackMode();
+        updateLabels();
+        if (intro) {
+            a.toast("已记录本剧片头 " + PlaybackController.formatTime(sec * 1000) + "（仅本剧生效 · 长按可微调）");
+        } else {
+            a.toast(
+                    "已记录本剧片尾点 "
+                            + PlaybackController.formatTime(curPos)
+                            + " · 剩余 "
+                            + PlaybackController.formatTime(sec * 1000)
+                            + " 跳过（仅本剧生效 · 长按可微调）");
+        }
     }
 
     void close() {
@@ -8753,7 +8991,7 @@ final class PlaybackControls {
             recordUserSeek(target);
             a.player.seekTo(target);
         } else if (!step(1)) {
-            transitioning = true;
+            transitioning = false;
             a.player.pause();
             a.playing = false;
             a.syncAutoPip();
@@ -9146,6 +9384,40 @@ final class PlaybackControls {
         }
         if (mobileKernelLabel != null) {
             mobileKernelLabel.setText(engineLabel);
+        }
+        if (mobileSetIntroLabel != null) {
+            int s = (site != null && !"live".equals(site.key)) ? getVideoIntro(a, site, video) : 0;
+            boolean hasIntro = s > 0;
+            mobileSetIntroLabel.setText(
+                    hasIntro && currentMobileLandscape
+                            ? ("片头 " + PlaybackController.formatTime(s * 1000))
+                            : (hasIntro ? "片头 ✓" : "片头"));
+            if (mobileSetIntroPill != null) {
+                int accent = MobileTheme.of(a).accent;
+                GradientDrawable bg =
+                        a.bg(hasIntro ? MobileTheme.withAlpha(accent, 0x42) : 0x26FFFFFF, 999);
+                bg.setStroke(
+                        MobileTheme.hairlinePx(a),
+                        hasIntro ? MobileTheme.withAlpha(accent, 0xAA) : 0x24FFFFFF);
+                mobileSetIntroPill.setBackground(bg);
+            }
+        }
+        if (mobileSetOutroLabel != null) {
+            int s = (site != null && !"live".equals(site.key)) ? getVideoOutro(a, site, video) : 0;
+            boolean hasOutro = s > 0;
+            mobileSetOutroLabel.setText(
+                    hasOutro && currentMobileLandscape
+                            ? ("片尾 " + PlaybackController.formatTime(s * 1000))
+                            : (hasOutro ? "片尾 ✓" : "片尾"));
+            if (mobileSetOutroPill != null) {
+                int accent = MobileTheme.of(a).accent;
+                GradientDrawable bg =
+                        a.bg(hasOutro ? MobileTheme.withAlpha(accent, 0x42) : 0x26FFFFFF, 999);
+                bg.setStroke(
+                        MobileTheme.hairlinePx(a),
+                        hasOutro ? MobileTheme.withAlpha(accent, 0xAA) : 0x24FFFFFF);
+                mobileSetOutroPill.setBackground(bg);
+            }
         }
         if (!a.isTvDevice() && (mobilePrevBtn != null || mobileNextBtn != null)) {
             boolean isLive = site != null && "live".equals(site.key);
@@ -10015,7 +10287,8 @@ final class PlaybackControls {
             return;
         }
         if (!transitioning
-                && (a.prefs.getBoolean(Prefs.AUTO_NEXT, true)
+                && ((site != null && "download".equals(site.key))
+                        || a.prefs.getBoolean(Prefs.AUTO_NEXT, true)
                         || a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2)
                 && step(1)) return;
         a.showControls(true);

@@ -2101,8 +2101,8 @@ public final class MobileAdversarialRedTeamChecks {
                                                 Prefs.MOTION_INTERPOLATION_MODE, 2))
                         && Prefs.sanitizeMobileSetting(Prefs.MOTION_INTERPOLATION_MODE, 5) == null
                         && "".equals(MpvPlayer.resolveInterpolationTscale(0))
-                        && "oversample".equals(MpvPlayer.resolveInterpolationTscale(1))
-                        && "mitchell".equals(MpvPlayer.resolveInterpolationTscale(2))
+                        && "linear".equals(MpvPlayer.resolveInterpolationTscale(1))
+                        && "catmull_rom".equals(MpvPlayer.resolveInterpolationTscale(2))
                         && !MpvPlayer.shouldActivateTemporalInterpolation(0, 1.0f, 25.0)
                         && MpvPlayer.shouldActivateTemporalInterpolation(1, 1.0f, 25.0)
                         && MpvPlayer.shouldActivateTemporalInterpolation(2, 1.25f, 23.976)

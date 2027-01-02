@@ -43,11 +43,37 @@ public final class MpvPlayer extends MoviePlayer {
     static final String DOVI_P5_FORCE_IPT_SHADER_ASSET = "shaders/DolbyVision_P5_ForceIPT.glsl";
     static final String DOVI_P5_FORCE_IPT_SDR_SHADER_ASSET =
             "shaders/DolbyVision_P5_ForceIPT_SDR.glsl";
+    static final String SDR_TO_HDR_SHADER_ASSET = "shaders/SDR_to_HDR.glsl";
     private static final String DOVI_P5_SHADER_CACHE_NAME = "DolbyVision_P5_IPT_v3.glsl";
     private static final String DOVI_P5_FORCE_IPT_SHADER_CACHE_NAME =
             "DolbyVision_P5_ForceIPT_v2.glsl";
     private static final String DOVI_P5_FORCE_IPT_SDR_SHADER_CACHE_NAME =
             "DolbyVision_P5_ForceIPT_SDR_v1.glsl";
+    private static final String SDR_TO_HDR_SHADER_CACHE_NAME = "SDR_to_HDR_v1.glsl";
+    private static final Map<String, Boolean> VIDEO_FORCE_DOVI_TRANSCODE_FIX =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, Boolean>(32, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                            return size() > 64;
+                        }
+                    });
+
+    static boolean isVideoForceDoviTranscodeFix(String siteKey, String videoKey) {
+        if (videoKey == null || videoKey.trim().isEmpty()) return false;
+        String k = (siteKey == null ? "" : siteKey.trim()) + "|" + videoKey.trim();
+        return Boolean.TRUE.equals(VIDEO_FORCE_DOVI_TRANSCODE_FIX.get(k));
+    }
+
+    static void setVideoForceDoviTranscodeFix(String siteKey, String videoKey, boolean force) {
+        if (videoKey == null || videoKey.trim().isEmpty()) return;
+        String k = (siteKey == null ? "" : siteKey.trim()) + "|" + videoKey.trim();
+        if (force) {
+            VIDEO_FORCE_DOVI_TRANSCODE_FIX.put(k, Boolean.TRUE);
+        } else {
+            VIDEO_FORCE_DOVI_TRANSCODE_FIX.remove(k);
+        }
+    }
     static final int DOVI_SHADER_NONE = 0;
     static final int DOVI_SHADER_PASSTHROUGH_GUARD = 1;
     static final int DOVI_SHADER_FORCE_IPT = 2;
@@ -230,19 +256,13 @@ public final class MpvPlayer extends MoviePlayer {
         String rawTrimmed = rawUrl.trim();
         if ((rawTrimmed.regionMatches(true, 0, "http://", 0, 7)
                         || rawTrimmed.regionMatches(true, 0, "https://", 0, 8))
-                && !lower.endsWith(".mkv")
-                && !lower.endsWith(".mp4")
-                && !lower.endsWith(".m4v")
-                && !lower.endsWith(".m2ts")
-                && !lower.endsWith(".ts")
-                && !lower.endsWith(".flv")
-                && !lower.endsWith(".webm")
-                && !lower.endsWith(".avi")
-                && !lower.endsWith(".mov")
-                && !lower.endsWith(".mpd")) {
-            // Local /hls.m3u8?/seg.* proxy routes and remote VOD/IPTV playlists frequently use
-            // extensionless or disguised segment paths (.jpg/.png/query-only); HTTP(S) sub-requests
-            // are already restricted to network protocols by libavformat protocol_whitelist.
+                && (lower.endsWith(".m3u8")
+                        || lower.endsWith(".m3u")
+                        || HlsStreamProxy.isLocalHlsProxyUrl(rawTrimmed)
+                        || HlsStreamProxy.looksLikeHls(rawTrimmed, ""))) {
+            // Only pass allowed_extensions=ALL to HTTP(S) HLS playlists: in libmpv demux_lavf.c,
+            // allowed_extensions is an hls-only AVOption, and any unread AVDictionary entry on
+            // non-HLS streams (/kcache/, /proxy, MP4, MKV, fMP4) aborts avformat_open_input.
             return "allowed_extensions=ALL";
         }
         if (isLocalMediaUri(rawUrl)
@@ -277,8 +297,8 @@ public final class MpvPlayer extends MoviePlayer {
      */
     static String resolveInterpolationTscale(int mode) {
         int clamped = Prefs.clampMotionInterpolationMode(mode);
-        if (clamped == INTERPOLATION_SMOOTH_60) return "mitchell";
-        if (clamped == INTERPOLATION_NATURAL_60) return "oversample";
+        if (clamped == INTERPOLATION_SMOOTH_60) return "catmull_rom";
+        if (clamped == INTERPOLATION_NATURAL_60) return "linear";
         return "";
     }
 
@@ -840,11 +860,25 @@ public final class MpvPlayer extends MoviePlayer {
     }
 
     static String buildGlslShaderList(String doviP5ShaderPath, String anime4kShaderPath) {
+        return buildGlslShaderList(doviP5ShaderPath, "", anime4kShaderPath);
+    }
+
+    static String buildGlslShaderList(
+            String doviP5ShaderPath, String sdrToHdrShaderPath, String anime4kShaderPath) {
         String dovi = doviP5ShaderPath == null ? "" : doviP5ShaderPath.trim();
+        String sdrHdr = sdrToHdrShaderPath == null ? "" : sdrToHdrShaderPath.trim();
         String anime = anime4kShaderPath == null ? "" : anime4kShaderPath.trim();
-        if (dovi.isEmpty()) return anime;
-        if (anime.isEmpty()) return dovi;
-        return dovi + File.pathSeparator + anime;
+        StringBuilder sb = new StringBuilder();
+        if (!dovi.isEmpty()) sb.append(dovi);
+        if (!sdrHdr.isEmpty()) {
+            if (sb.length() > 0) sb.append(File.pathSeparator);
+            sb.append(sdrHdr);
+        }
+        if (!anime.isEmpty()) {
+            if (sb.length() > 0) sb.append(File.pathSeparator);
+            sb.append(anime);
+        }
+        return sb.toString();
     }
 
     static String selectHwdecMode(
@@ -1917,7 +1951,12 @@ public final class MpvPlayer extends MoviePlayer {
                 }
             };
     private boolean hdrToneMappingActive;
+    private boolean hdrBrightBoostActive = true;
+    private boolean sdrToHdrActive;
+    private boolean autoDolbyTranscodeFixActive = true;
+    private boolean manualVideoDoviTranscodeFix;
     private String anime4kShaderPath = "";
+    private String sdrToHdrShaderPath = "";
     private String doviP5ShaderPath = "";
     private String doviP5ForceIptShaderPath = "";
     private String doviP5ForceIptSdrShaderPath = "";
@@ -2471,10 +2510,13 @@ public final class MpvPlayer extends MoviePlayer {
     private void initNativeMpv() {
         int decoderMode = prefs.getInt(Prefs.DECODER_MODE, 0);
         anime4kActive = prefs.getBoolean(Prefs.ANIME4K_ENABLED, false);
+        SharedPreferences mobileSp = context.getSharedPreferences(Prefs.MOBILE_FILE, 0);
         motionInterpolationMode =
                 Prefs.clampMotionInterpolationMode(
-                        context.getSharedPreferences(Prefs.MOBILE_FILE, 0)
-                                .getInt(Prefs.MOTION_INTERPOLATION_MODE, INTERPOLATION_OFF));
+                        mobileSp.getInt(Prefs.MOTION_INTERPOLATION_MODE, INTERPOLATION_OFF));
+        hdrBrightBoostActive = mobileSp.getBoolean(Prefs.HDR_BRIGHT_BOOST, true);
+        sdrToHdrActive = mobileSp.getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+        autoDolbyTranscodeFixActive = mobileSp.getBoolean(Prefs.DOLBY_TRANSCODE_COLOR_FIX, true);
         motionInterpolationApplied = false;
         lastAppliedTscale = "";
         hdrToneMappingActive = prefs.getBoolean(Prefs.HDR_TONE_MAPPING, true);
@@ -2505,7 +2547,7 @@ public final class MpvPlayer extends MoviePlayer {
         configuredHwdec =
                 selectInitialHwdecMode(
                         decoderMode,
-                        anime4kActive,
+                        anime4kActive || sdrToHdrActive,
                         hdrToneMappingActive,
                         false,
                         unsafeCsv,
@@ -2531,6 +2573,11 @@ public final class MpvPlayer extends MoviePlayer {
         doviP5ForceIptSdrShaderPath =
                 doviForceSdrShader != null && doviForceSdrShader.isFile()
                         ? doviForceSdrShader.getAbsolutePath()
+                        : "";
+        File sdrHdrShader = extractSdrToHdrShader(context);
+        sdrToHdrShaderPath =
+                sdrHdrShader != null && sdrHdrShader.isFile()
+                        ? sdrHdrShader.getAbsolutePath()
                         : "";
         appliedGlslShaders = "";
         doviP5ShaderActive = false;
@@ -2652,7 +2699,12 @@ public final class MpvPlayer extends MoviePlayer {
             if (hdrToneMappingActive) {
                 MPVLib.setOptionString("target-prim", "bt.709");
                 MPVLib.setOptionString("target-trc", "srgb");
-                MPVLib.setOptionString("target-peak", "203");
+                if (hdrBrightBoostActive) {
+                    MPVLib.setOptionString("target-peak", "135");
+                    MPVLib.setOptionString("tone-mapping-max-boost", "1.8");
+                } else {
+                    MPVLib.setOptionString("target-peak", "203");
+                }
                 MPVLib.setOptionString("tone-mapping", "bt.2390");
                 MPVLib.setOptionString("gamut-mapping-mode", "auto");
             }
@@ -3020,6 +3072,11 @@ public final class MpvPlayer extends MoviePlayer {
                 256L);
     }
 
+    private static File extractSdrToHdrShader(Context context) {
+        return extractShaderAsset(
+                context, SDR_TO_HDR_SHADER_ASSET, SDR_TO_HDR_SHADER_CACHE_NAME, 256L);
+    }
+
     private static File extractShaderAsset(
             Context context, String assetPath, String cacheFileName, long minBytes) {
         File dir = new File(context.getCacheDir(), "shaders");
@@ -3143,9 +3200,9 @@ public final class MpvPlayer extends MoviePlayer {
             if (wantPlay) {
                 MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
                 scheduleFreezeWatchdog();
-                if (surfaceFirstFrameReady && motionInterpolationMode > INTERPOLATION_OFF) {
+                if (isMotionInterpolationWanted()) {
                     main.removeCallbacks(deferredInterpolationEnableTask);
-                    main.postDelayed(deferredInterpolationEnableTask, 120L);
+                    main.postDelayed(deferredInterpolationEnableTask, 180L);
                 }
             }
         } catch (Exception error) {
@@ -3787,11 +3844,113 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setPropertyString("hdr-compute-peak", "no");
             MPVLib.setPropertyString("target-prim", "bt.709");
             MPVLib.setPropertyString("target-trc", "srgb");
-            MPVLib.setPropertyString("target-peak", "203");
+            if (hdrBrightBoostActive) {
+                MPVLib.setPropertyString("target-peak", "135");
+                MPVLib.setPropertyString("tone-mapping-max-boost", "1.8");
+            } else {
+                MPVLib.setPropertyString("target-peak", "203");
+            }
             MPVLib.setPropertyString("tone-mapping", "bt.2390");
             MPVLib.setPropertyString("gamut-mapping-mode", "auto");
         } catch (Throwable ignored) {
         }
+    }
+
+    static boolean lineExplicitlyIndicatesStandardSdr(String epAndLineMeta) {
+        if (epAndLineMeta == null || epAndLineMeta.isEmpty()) return false;
+        String low = epAndLineMeta.toLowerCase(Locale.ROOT);
+        if (low.contains("dovi")
+                || low.contains("dolby")
+                || low.contains("杜比")
+                || low.contains("臻彩")
+                || low.contains("dv")) {
+            return false;
+        }
+        return low.contains("1080p")
+                || low.contains("720p")
+                || low.contains("480p")
+                || low.contains("sdr")
+                || low.contains("m3u8")
+                || low.contains("标清");
+    }
+
+    private boolean shouldEngageTranscodedDoviSdrFix() {
+        if (dolbyVisionProfile > 0
+                || isDolbyVisionColorMatrix(videoColorMatrix)
+                || isHdrVideo()) {
+            return false;
+        }
+        if (manualVideoDoviTranscodeFix
+                || (options != null && options.optBoolean("_forceDoviTranscodeFix"))) {
+            return true;
+        }
+        if (!autoDolbyTranscodeFixActive || options == null) return false;
+        String epOnly = options.optString("_episodeName", "").trim();
+        String lineMeta =
+                (options.optString("_lineName", "") + " " + options.optString("_lineRawName", ""))
+                        .trim();
+        String directMeta = (epOnly + " " + lineMeta).trim();
+        if (lineExplicitlyIndicatesStandardSdr(directMeta)) {
+            return false;
+        }
+        String epMeta =
+                (epOnly
+                                + " "
+                                + options.optString("_videoTitle", "")
+                                + " "
+                                + options.optString("_videoRemarks", ""))
+                        .trim();
+        return MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk(
+                epMeta, lineMeta, activeVideoMimeType());
+    }
+
+    boolean isTranscodedDoviSdrFixActive() {
+        return shouldEngageTranscodedDoviSdrFix();
+    }
+
+    void setHdrBrightBoost(final boolean enabled) {
+        onMain(
+                () -> {
+                    hdrBrightBoostActive = enabled;
+                    if (!released && initialized && hdrToneMappingActive) {
+                        brightToneMappingApplied = false;
+                        applyBrightSdrToneMappingProperties();
+                    }
+                    return null;
+                });
+    }
+
+    void setSdrToHdrEnabled(final boolean enabled) {
+        onMain(
+                () -> {
+                    sdrToHdrActive = enabled;
+                    if (!released && initialized) {
+                        if (enabled && sdrToHdrShaderPath.isEmpty()) {
+                            File f = extractSdrToHdrShader(context);
+                            sdrToHdrShaderPath = f != null && f.isFile() ? f.getAbsolutePath() : "";
+                        }
+                        evaluateDolbyVisionDecodePipeline();
+                    }
+                    return null;
+                });
+    }
+
+    void setManualVideoDoviTranscodeFix(final boolean enabled) {
+        onMain(
+                () -> {
+                    manualVideoDoviTranscodeFix = enabled;
+                    if (options != null) {
+                        try {
+                            if (enabled) options.put("_forceDoviTranscodeFix", true);
+                            else options.remove("_forceDoviTranscodeFix");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (!released && initialized) {
+                        evaluateDolbyVisionDecodePipeline();
+                    }
+                    return null;
+                });
     }
 
     private boolean isAdaptiveMultiTrackManifest() {
@@ -3841,10 +4000,12 @@ public final class MpvPlayer extends MoviePlayer {
         doviSwSwitched = false;
         int decoderMode = prefs.getInt(Prefs.DECODER_MODE, 0);
         String unsafeCsv = prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
+        boolean needsShaderCopy =
+                anime4kActive || sdrToHdrActive || shouldEngageTranscodedDoviSdrFix();
         String sdrHwdec =
                 selectInitialHwdecMode(
                         decoderMode,
-                        anime4kActive,
+                        needsShaderCopy,
                         hdrToneMappingActive,
                         false,
                         unsafeCsv,
@@ -4050,6 +4211,34 @@ public final class MpvPlayer extends MoviePlayer {
                         } else if (loadfileDispatched) {
                             pendingDoviKeyframeResync = true;
                         }
+                    }
+                }
+            } else if ((shouldEngageTranscodedDoviSdrFix() || sdrToHdrActive)
+                    && motionInterpolationMode <= INTERPOLATION_OFF
+                    && !"no".equalsIgnoreCase(configuredHwdec)
+                    && !"mediacodec-copy".equalsIgnoreCase(configuredHwdec)) {
+                boolean mayBeOpaque =
+                        "mediacodec".equalsIgnoreCase(hwdecCurrent)
+                                || (hwdecCurrent.isEmpty() && (prepared || loadfileDispatched));
+                configuredHwdec = "mediacodec-copy";
+                try {
+                    MPVLib.setPropertyString("hwdec", "mediacodec-copy");
+                } catch (Throwable ignored) {
+                }
+                if (mayBeOpaque) {
+                    if (prepared) {
+                        double resyncSec = Math.max(0.0, positionSec);
+                        try {
+                            MPVLib.command(
+                                    new String[] {
+                                        "seek",
+                                        String.format(Locale.ROOT, "%.3f", resyncSec),
+                                        "absolute+keyframes"
+                                    });
+                        } catch (Throwable ignored) {
+                        }
+                    } else if (loadfileDispatched) {
+                        pendingDoviKeyframeResync = true;
                     }
                 }
             }
@@ -4356,10 +4545,27 @@ public final class MpvPlayer extends MoviePlayer {
                             videoGamma, doviP5ForceIptShaderPath, doviP5ForceIptSdrShaderPath);
         } else if (shaderMode != DOVI_SHADER_NONE && !doviP5ShaderPath.isEmpty()) {
             chosenDoviShader = doviP5ShaderPath;
+        } else if (shouldEngageTranscodedDoviSdrFix()
+                && !"mediacodec".equalsIgnoreCase(activeHw == null ? "" : activeHw.trim())) {
+            chosenDoviShader =
+                    !doviP5ForceIptSdrShaderPath.isEmpty()
+                            ? doviP5ForceIptSdrShaderPath
+                            : doviP5ForceIptShaderPath;
         }
         boolean wantDoviShader = !chosenDoviShader.isEmpty();
+        String chosenSdrToHdr =
+                (sdrToHdrActive
+                                && !wantDoviShader
+                                && !isHdrVideo()
+                                && !"mediacodec"
+                                        .equalsIgnoreCase(activeHw == null ? "" : activeHw.trim()))
+                        ? sdrToHdrShaderPath
+                        : "";
         String desired =
-                buildGlslShaderList(chosenDoviShader, anime4kActive ? anime4kShaderPath : "");
+                buildGlslShaderList(
+                        chosenDoviShader,
+                        chosenSdrToHdr,
+                        anime4kActive ? anime4kShaderPath : "");
         if (desired.equals(appliedGlslShaders) && wantDoviShader == doviP5ShaderActive) {
             return;
         }
@@ -4644,6 +4850,27 @@ public final class MpvPlayer extends MoviePlayer {
                     doviP5ShaderActive = false;
                     autoSkippedHdrTrackIds.clear();
                     manualVideoTrackIndex = -1;
+                    SharedPreferences mobileSp = context.getSharedPreferences(Prefs.MOBILE_FILE, 0);
+                    boolean nextHdrBoost = mobileSp.getBoolean(Prefs.HDR_BRIGHT_BOOST, true);
+                    if (nextHdrBoost != hdrBrightBoostActive) {
+                        hdrBrightBoostActive = nextHdrBoost;
+                        brightToneMappingApplied = false;
+                    }
+                    sdrToHdrActive = mobileSp.getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+                    autoDolbyTranscodeFixActive =
+                            mobileSp.getBoolean(Prefs.DOLBY_TRANSCODE_COLOR_FIX, true);
+                    String optSite = options != null ? options.optString("_siteKey", "") : "";
+                    String optVid = options != null ? options.optString("_videoKey", "") : "";
+                    manualVideoDoviTranscodeFix =
+                            (options != null && options.optBoolean("_forceDoviTranscodeFix"))
+                                    || isVideoForceDoviTranscodeFix(optSite, optVid);
+                    if (sdrToHdrActive && sdrToHdrShaderPath.isEmpty()) {
+                        File sdrHdrFile = extractSdrToHdrShader(context);
+                        sdrToHdrShaderPath =
+                                sdrHdrFile != null && sdrHdrFile.isFile()
+                                        ? sdrHdrFile.getAbsolutePath()
+                                        : "";
+                    }
                     boolean adaptiveSdrCandidate =
                             !outputsHdrSurface() && isAdaptiveMultiTrackManifest();
                     boolean forceDovi = !adaptiveSdrCandidate && isEffectiveForcedDoviSw();
@@ -4690,7 +4917,9 @@ public final class MpvPlayer extends MoviePlayer {
                             resolveRetryHwdecAfterFreeze(
                                     selectInitialHwdecMode(
                                             decoderMode,
-                                            anime4kActive,
+                                            anime4kActive
+                                                    || sdrToHdrActive
+                                                    || manualVideoDoviTranscodeFix,
                                             hdrToneMappingActive,
                                             forceHdrOrDovi,
                                             unsafeCsv,
@@ -4721,7 +4950,14 @@ public final class MpvPlayer extends MoviePlayer {
                         }
                     }
                     String baselineShaders =
-                            buildGlslShaderList("", anime4kActive ? anime4kShaderPath : "");
+                            buildGlslShaderList(
+                                    manualVideoDoviTranscodeFix ? doviP5ForceIptSdrShaderPath : "",
+                                    (!manualVideoDoviTranscodeFix
+                                                    && sdrToHdrActive
+                                                    && !forceHdrOrDovi)
+                                            ? sdrToHdrShaderPath
+                                            : "",
+                                    anime4kActive ? anime4kShaderPath : "");
                     if (!baselineShaders.equals(appliedGlslShaders)) {
                         MPVLib.setPropertyString("glsl-shaders", baselineShaders);
                         appliedGlslShaders = baselineShaders;
@@ -4750,10 +4986,20 @@ public final class MpvPlayer extends MoviePlayer {
                     String userAgent = defaultUserAgent(context);
                     String referer = "";
                     MPVLib.setPropertyString("http-header-fields", "");
+                    JSONObject preExtra = options != null ? options.optJSONObject("extra") : null;
+                    String preExtraAudio = preExtra == null ? "" : preExtra.optString("audio", "");
                     Map<String, String> mergedHeaders = new LinkedHashMap<>(headers);
                     MoviePlayer.applyDefaultOriginHeaders(mediaUri.toString(), mergedHeaders);
+                    if (Cms.isHttp(preExtraAudio)) {
+                        MoviePlayer.applyDefaultOriginHeaders(preExtraAudio, mergedHeaders);
+                    }
+                    String headerHost =
+                            ProxyAddress.isLoopbackHost(mediaUri.getHost())
+                                            && Cms.isHttp(preExtraAudio)
+                                    ? Uri.parse(preExtraAudio).getHost()
+                                    : mediaUri.getHost();
                     Map<String, String> effectiveHeaders =
-                            ProxyAddress.sanitizeLoopbackHeaders(mediaUri.getHost(), mergedHeaders);
+                            ProxyAddress.sanitizeLoopbackHeaders(headerHost, mergedHeaders);
                     for (Map.Entry<String, String> entry : effectiveHeaders.entrySet()) {
                         String key = entry.getKey();
                         String value = entry.getValue();
@@ -4873,9 +5119,9 @@ public final class MpvPlayer extends MoviePlayer {
                             SystemClock.elapsedRealtime(), Math.max(0.0, positionSec));
                     if (prepared) {
                         scheduleFreezeWatchdog();
-                        if (surfaceFirstFrameReady && isMotionInterpolationWanted()) {
+                        if (isMotionInterpolationWanted()) {
                             main.removeCallbacks(deferredInterpolationEnableTask);
-                            main.postDelayed(deferredInterpolationEnableTask, 120L);
+                            main.postDelayed(deferredInterpolationEnableTask, 150L);
                         }
                     }
                     return null;
@@ -5532,6 +5778,10 @@ public final class MpvPlayer extends MoviePlayer {
                             "seek", String.format(Locale.ROOT, "%.3f", seekTarget), "absolute"
                         });
             }
+            if (prepared && !paused && hasValidAttachedSurface() && isMotionInterpolationWanted()) {
+                main.removeCallbacks(deferredInterpolationEnableTask);
+                main.postDelayed(deferredInterpolationEnableTask, 220L);
+            }
         } catch (Throwable error) {
             AppLog.w("MpvPlayer", "forceReopenSoftwareDecoderForInterpolation failed", error);
         }
@@ -5555,7 +5805,10 @@ public final class MpvPlayer extends MoviePlayer {
         }
 
         boolean surfaceReady =
-                surfaceFirstFrameReady && hasValidAttachedSurface() && prepared && !paused;
+                (surfaceFirstFrameReady || surfaceFrameCount.get() >= 1L || positionSec >= 0.08)
+                        && hasValidAttachedSurface()
+                        && prepared
+                        && !paused;
         boolean wantActive =
                 shouldActivateTemporalInterpolation(
                         motionInterpolationMode,
@@ -5636,10 +5889,14 @@ public final class MpvPlayer extends MoviePlayer {
                             if (decoderMode != 2) {
                                 String unsafeCsv =
                                         prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
+                                boolean needsShaderCopy =
+                                        anime4kActive
+                                                || sdrToHdrActive
+                                                || shouldEngageTranscodedDoviSdrFix();
                                 configuredHwdec =
                                         selectInitialHwdecMode(
                                                 decoderMode,
-                                                anime4kActive,
+                                                needsShaderCopy,
                                                 hdrToneMappingActive,
                                                 isHdrVideo(),
                                                 unsafeCsv,

@@ -104,7 +104,7 @@ final class AlistAccounts {
     static JSONObject toSiteJson(AlistEngine.MountConfig mount) throws Exception {
         return new JSONObject()
                 .put("key", mount.siteKey())
-                .put("name", "AList · " + mount.name)
+                .put("name", "OpenList · " + mount.name)
                 .put("type", 4)
                 .put("api", mount.apiUri())
                 .put("searchable", 1)
@@ -114,13 +114,13 @@ final class AlistAccounts {
     static String statusSummary(Context context) {
         List<AlistEngine.MountConfig> mounts = list(context);
         if (mounts.isEmpty()) {
-            return "挂载自建或公开 AList v3 网盘目录，支持浏览、搜索与直连播放";
+            return "挂载 OpenList / AList（夸克、阿里、百度等网盘），自动刮削生成海报墙与直连播放";
         }
         if (mounts.size() == 1) {
             AlistEngine.MountConfig m = mounts.get(0);
-            return "已挂载「" + m.name + "」(" + m.rootPath + ")";
+            return "已挂载「" + m.name + "」(" + m.rootPath + ") · 海报墙就绪";
         }
-        return "已挂载 " + mounts.size() + " 个 AList 媒体库，点击管理或添加";
+        return "已挂载 " + mounts.size() + " 个 OpenList / AList 媒体库，点击管理或添加";
     }
 
     static void openManager(final MainActivity a) {
@@ -139,12 +139,12 @@ final class AlistAccounts {
             AlistEngine.MountConfig m = mounts.get(i);
             labels[i] = m.name + "  (" + m.baseUrl + m.rootPath + ")";
         }
-        labels[mounts.size()] = "＋ 添加新的 AList 挂载";
+        labels[mounts.size()] = "＋ 添加新的 OpenList / AList 挂载";
         if (!a.isTvDevice()) {
             MobileBottomSheet.showPicker(
                     a,
-                    "AList 挂载管理",
-                    "选择已挂载目录管理或添加新挂载",
+                    "OpenList / AList 挂载管理",
+                    "挂载夸克等网盘后自动刮削生成海报墙",
                     labels,
                     -1,
                     which -> {
@@ -237,7 +237,7 @@ final class AlistAccounts {
 
         TextView intro =
                 a.text(
-                        "支持 AList v3（公网/局域网、游客模式、账号密码或 Token 登录），挂载后自动加入片源并支持目录浏览、搜索和外挂字幕。",
+                        "支持 OpenList / AList v3/v4（挂载夸克、阿里、百度、115 等网盘），挂载后自动刮削生成海报墙并支持目录浏览、搜索和外挂字幕。",
                         13,
                         tv ? MainActivity.MUTED : p.textSecondary);
         intro.setLineSpacing(a.dp(3), 1f);

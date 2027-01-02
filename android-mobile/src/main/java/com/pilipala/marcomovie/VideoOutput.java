@@ -190,6 +190,28 @@ final class VideoOutput extends FrameLayout
         }
     }
 
+    static void setWindowWideColorGamutMode(Activity activity, boolean enableWideGamut) {
+        if (activity == null || Build.VERSION.SDK_INT < 26) return;
+        try {
+            Window window = activity.getWindow();
+            if (window == null) return;
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            if (attrs == null || attrs.getColorMode() == 2 /* COLOR_MODE_HDR */) return;
+            boolean wantWcg =
+                    enableWideGamut
+                            && !detectTvContext(activity)
+                            && displaySupportsWideColorGamut(activity);
+            int desired =
+                    wantWcg
+                            ? 1 /* ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT */
+                            : 0 /* ActivityInfo.COLOR_MODE_DEFAULT */;
+            if (attrs.getColorMode() != desired) {
+                window.setColorMode(desired);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     VideoOutput(Context context, boolean compatible) {
         this(context, compatible, null);
     }
@@ -487,7 +509,11 @@ final class VideoOutput extends FrameLayout
     }
 
     void picture(int preset) {
-        if (texture != null) PlaybackEffects.picture(texture, preset);
+        picture(preset, false);
+    }
+
+    void picture(int preset, boolean sdrToHdr) {
+        if (texture != null) PlaybackEffects.picture(texture, preset, sdrToHdr);
     }
 
     void setFrameAdvancing(boolean value) {

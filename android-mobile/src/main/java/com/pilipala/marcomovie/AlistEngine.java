@@ -16,7 +16,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -30,9 +38,193 @@ import org.json.JSONObject;
  */
 final class AlistEngine implements SourceEngine {
     static final String PREFIX = "alist://mount/";
+    static final String WALL_ALL = "__poster_wall__:all";
+    static final String WALL_MOVIE = "__poster_wall__:movie";
+    static final String WALL_SERIES = "__poster_wall__:series";
+    static final String MEDIA_DIR_PREFIX = "__media_dir__:";
+    static final String SERIES_GROUP_PREFIX = "__series_group__:";
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 20_000;
+    private static final long WALL_CACHE_TTL_MS = 5L * 60_000L;
+
+    private static final ExecutorService SCAN_POOL =
+            Executors.newFixedThreadPool(
+                    4,
+                    r -> {
+                        Thread t = new Thread(r, "openlist-wall-scan");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private static final Map<String, CachedWall> WALL_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, ScrapedMeta> SCRAPE_META_CACHE =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, ScrapedMeta>(256, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<String, ScrapedMeta> eldest) {
+                            return size() > 600;
+                        }
+                    });
+
+    private static final Pattern YEAR_TOKEN_RE =
+            Pattern.compile("(?:^|[.\\s_\\-\\(\\[（【])((?:19[5-9]\\d|20[0-3]\\d))(?:$|[.\\s_\\-\\)\\]）】])");
+    private static final Pattern RELEASE_JUNK_TAIL_RE =
+            Pattern.compile(
+                    "(?i)[.\\s_\\-\\(\\[（【]*(?:2160p|1080p|720p|4k|8k|uhd|hdr10\\+?|hdr|dovi|dolby[.\\s_-]*vision|dv|hevc|h\\.?265|x265|avc|h\\.?264|x264|web-?dl|webrip|bluray|blu-ray|bdrip|remux|hq|60fps|120fps|10bit|aac|ddp|atmos|truehd|dts|国语|粤语|中字|双语|内封|外挂|高码|臻彩|原画).*$");
+    private static final Pattern LEADING_BRACKET_TAG_RE =
+            Pattern.compile("^(?:\\[[^\\]]{1,18}\\]|【[^】]{1,18}】)\\s*");
+    private static final Pattern SEASON_SUBDIR_RE =
+            Pattern.compile(
+                    "(?i)^(?:season\\s*\\d+|s\\d{1,2}|第[一二三四五六七八九十百0-9]+季|specials?|sp)$");
+    private static final Pattern BILINGUAL_CJK_LEAD_RE =
+            Pattern.compile(
+                    "^([\\u4e00-\\u9fff0-9：:·\\s]{2,24}?)(?:\\s+[A-Za-z][A-Za-z0-9'\\s.:-]{2,})$");
+    private static final Pattern EPISODIC_STEM_RE =
+            Pattern.compile("(?i)(?:S\\d{1,2}E\\d{1,4}|(?:EP?|第)\\s*\\d{1,4})");
+    private static final Pattern SERIES_SE_TAIL_RE =
+            Pattern.compile("(?i)[.\\s_\\-]*S\\d{1,2}E\\d{1,4}.*$");
+    private static final Pattern SERIES_EP_TAIL_RE =
+            Pattern.compile("(?i)[.\\s_\\-]*(?:EP?|第)\\s*\\d{1,4}\\s*[集话期]?.*$");
+    private static final Set<String> GENERIC_CONTAINER_DIRS =
+            new HashSet<>(
+                    java.util.Arrays.asList(
+                            "夸克",
+                            "夸克网盘",
+                            "阿里",
+                            "阿里云盘",
+                            "百度",
+                            "百度网盘",
+                            "uc",
+                            "uc网盘",
+                            "115",
+                            "115网盘",
+                            "天翼",
+                            "移动云盘",
+                            "网盘",
+                            "云盘",
+                            "我的云盘",
+                            "我的网盘",
+                            "我的转存",
+                            "来自：分享",
+                            "来自分享",
+                            "分享",
+                            "电影",
+                            "剧集",
+                            "电视剧",
+                            "连续剧",
+                            "动漫",
+                            "动画",
+                            "番剧",
+                            "综艺",
+                            "纪录片",
+                            "短剧",
+                            "美剧",
+                            "韩剧",
+                            "日剧",
+                            "国产剧",
+                            "港剧",
+                            "台剧",
+                            "英剧",
+                            "华语电影",
+                            "欧美电影",
+                            "4k",
+                            "4k影视",
+                            "hdr",
+                            "杜比",
+                            "影视",
+                            "视频",
+                            "媒体库",
+                            "资源库",
+                            "movies",
+                            "movie",
+                            "tv",
+                            "tvshows",
+                            "tv shows",
+                            "series",
+                            "anime",
+                            "video",
+                            "videos",
+                            "media",
+                            "share",
+                            "downloads"));
+
+    static final class CleanedMediaName {
+        final String title;
+        final String year;
+        final String qualityBadge;
+
+        CleanedMediaName(String title, String year, String qualityBadge) {
+            this.title = title == null ? "" : title.trim();
+            this.year = year == null ? "" : year.trim();
+            this.qualityBadge = qualityBadge == null ? "" : qualityBadge.trim();
+        }
+    }
+
+    static final class ScrapedMeta {
+        final String posterUrl;
+        final String year;
+        final String rating;
+        final String overview;
+        final boolean isSeriesHint;
+
+        ScrapedMeta(
+                String posterUrl,
+                String year,
+                String rating,
+                String overview,
+                boolean isSeriesHint) {
+            this.posterUrl = posterUrl == null ? "" : posterUrl.trim();
+            this.year = year == null ? "" : year.trim();
+            this.rating = rating == null ? "" : rating.trim();
+            this.overview = overview == null ? "" : overview.trim();
+            this.isSeriesHint = isSeriesHint;
+        }
+    }
+
+    static final class WallEntry {
+        final String vodId;
+        final String cleanTitle;
+        final String rawName;
+        final String year;
+        final String qualityBadge;
+        final boolean isSeries;
+        final int episodeCount;
+        final long totalBytes;
+        final String localCover;
+        ScrapedMeta scraped;
+
+        WallEntry(
+                String vodId,
+                String cleanTitle,
+                String rawName,
+                String year,
+                String qualityBadge,
+                boolean isSeries,
+                int episodeCount,
+                long totalBytes,
+                String localCover) {
+            this.vodId = vodId;
+            this.cleanTitle = cleanTitle;
+            this.rawName = rawName;
+            this.year = year;
+            this.qualityBadge = qualityBadge;
+            this.isSeries = isSeries;
+            this.episodeCount = episodeCount;
+            this.totalBytes = totalBytes;
+            this.localCover = localCover == null ? "" : localCover.trim();
+        }
+    }
+
+    private static final class CachedWall {
+        final List<WallEntry> entries;
+        final long expiresAtMs;
+
+        CachedWall(List<WallEntry> entries, long expiresAtMs) {
+            this.entries = entries;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
 
     private static final String[] VIDEO_EXTS = {
         ".mp4", ".mkv", ".m4v", ".webm", ".avi", ".mov", ".flv", ".ts", ".m2ts", ".rmvb", ".wmv",
@@ -177,16 +369,19 @@ final class AlistEngine implements SourceEngine {
     }
 
     private final Client client;
+    private final MainActivity activity;
 
     AlistEngine(MainActivity activity, Cms.Site site) throws Exception {
         MountConfig cfg = AlistAccounts.find(activity, site != null ? site.api : "");
         if (cfg == null) {
-            throw new IOException("未找到对应的 AList 挂载配置，请在「片源与直播 → 挂载 AList」重新添加");
+            throw new IOException("未找到对应的 OpenList / AList 挂载配置，请在「资源库 → 挂载 OpenList / AList」重新添加");
         }
+        this.activity = activity;
         this.client = new Client(cfg);
     }
 
     AlistEngine(MountConfig config) {
+        this.activity = null;
         this.client = new Client(config);
     }
 
@@ -1007,37 +1202,90 @@ final class AlistEngine implements SourceEngine {
     public String home() throws Exception {
         ListResult res = client.listDirectory(client.config.rootPath, 1, 100);
         JSONArray classes = new JSONArray();
+        classes.put(new JSONObject().put("type_id", WALL_ALL).put("type_name", "海报墙"));
+        classes.put(new JSONObject().put("type_id", WALL_MOVIE).put("type_name", "电影"));
+        classes.put(new JSONObject().put("type_id", WALL_SERIES).put("type_name", "剧集"));
         classes.put(
-                new JSONObject().put("type_id", client.config.rootPath).put("type_name", "根目录"));
+                new JSONObject()
+                        .put("type_id", client.config.rootPath)
+                        .put("type_name", "📁 根目录"));
         List<FsItem> dirs = new ArrayList<>();
         for (FsItem item : res.items) {
-            if (item.isDir) dirs.add(item);
+            if (item.isDir && !isNoiseDirName(item.name)) dirs.add(item);
         }
         Collections.sort(dirs, (a, b) -> naturalCompare(a.name, b.name));
         for (FsItem dir : dirs) {
-            classes.put(new JSONObject().put("type_id", dir.path).put("type_name", dir.name));
+            classes.put(
+                    new JSONObject()
+                            .put("type_id", dir.path)
+                            .put("type_name", "📁 " + dir.name));
+        }
+        JSONArray initialWall = buildPosterWallPageJson(WALL_ALL, 1, 48, res.items);
+        if (initialWall.length() == 0) {
+            initialWall = toVodArray(res.items, client.findFolderCover(res.items));
         }
         JSONObject out = new JSONObject();
         out.put("class", classes);
-        out.put("list", toVodArray(res.items, client.findFolderCover(res.items)));
+        out.put("list", initialWall);
         return out.toString();
     }
 
     @Override
     public String homeVideos() throws Exception {
-        return category(client.config.rootPath, 1);
+        return category(WALL_ALL, 1);
     }
 
     @Override
     public String category(String id, int page) throws Exception {
-        String targetPath =
-                id == null || id.trim().isEmpty() ? client.config.rootPath : normalizePath(id);
+        int safePage = Math.max(1, page);
+        if (id == null
+                || id.trim().isEmpty()
+                || WALL_ALL.equals(id)
+                || WALL_MOVIE.equals(id)
+                || WALL_SERIES.equals(id)) {
+            String wallKind = (id == null || id.trim().isEmpty()) ? WALL_ALL : id.trim();
+            int perPage = 48;
+            List<WallEntry> filtered = filterWallEntries(ensurePosterWallScanned(null), wallKind);
+            if (filtered.isEmpty() && WALL_ALL.equals(wallKind)) {
+                ListResult fallback =
+                        client.listDirectory(client.config.rootPath, safePage, 60);
+                int fbPages = Math.max(1, (fallback.total + 59) / 60);
+                return new JSONObject()
+                        .put("page", safePage)
+                        .put("pagecount", fbPages)
+                        .put("limit", 60)
+                        .put("total", fallback.total)
+                        .put(
+                                "list",
+                                toVodArray(
+                                        fallback.items, client.findFolderCover(fallback.items)))
+                        .toString();
+            }
+            int total = filtered.size();
+            int pageCount = Math.max(1, (total + perPage - 1) / perPage);
+            int from = Math.min(total, (safePage - 1) * perPage);
+            int to = Math.min(total, from + perPage);
+            List<WallEntry> slice = filtered.subList(from, to);
+            enrichWallEntriesMetadata(slice);
+            JSONArray arr = new JSONArray();
+            for (WallEntry e : slice) {
+                arr.put(wallEntryToVodJson(e));
+            }
+            return new JSONObject()
+                    .put("page", safePage)
+                    .put("pagecount", pageCount)
+                    .put("limit", perPage)
+                    .put("total", total)
+                    .put("list", arr)
+                    .toString();
+        }
+        String targetPath = normalizePath(id);
         int perPage = 60;
-        ListResult res = client.listDirectory(targetPath, Math.max(1, page), perPage);
+        ListResult res = client.listDirectory(targetPath, safePage, perPage);
         String cover = client.findFolderCover(res.items);
         int pageCount = Math.max(1, (res.total + perPage - 1) / perPage);
         return new JSONObject()
-                .put("page", Math.max(1, page))
+                .put("page", safePage)
                 .put("pagecount", pageCount)
                 .put("limit", perPage)
                 .put("total", res.total)
@@ -1061,6 +1309,17 @@ final class AlistEngine implements SourceEngine {
 
     @Override
     public String detail(String id) throws Exception {
+        if (id != null && id.startsWith(MEDIA_DIR_PREFIX)) {
+            String dirPath = normalizePath(id.substring(MEDIA_DIR_PREFIX.length()));
+            return detailForMediaDirectory(id, dirPath);
+        }
+        if (id != null && id.startsWith(SERIES_GROUP_PREFIX)) {
+            String payload = id.substring(SERIES_GROUP_PREFIX.length());
+            int bar = payload.lastIndexOf('|');
+            String dirPath = normalizePath(bar > 0 ? payload.substring(0, bar) : payload);
+            String seriesKey = bar > 0 ? payload.substring(bar + 1) : "";
+            return detailForSeriesGroup(id, dirPath, seriesKey);
+        }
         String filePath = normalizePath(id);
         String parent = parentPath(filePath);
         List<FsItem> siblings = null;
@@ -1094,6 +1353,20 @@ final class AlistEngine implements SourceEngine {
             }
         }
 
+        String rawDisplayTitle;
+        String remarks;
+        if (videos.size() > 1 && !"/".equals(parent)) {
+            rawDisplayTitle = fileName(parent);
+            remarks = "共 " + videos.size() + " 集 · OpenList";
+        } else {
+            rawDisplayTitle = stripExtension(target.name);
+            String sz = formatFileSize(target.size);
+            remarks = sz.isEmpty() ? "OpenList 直连" : sz + " · OpenList";
+        }
+        CleanedMediaName cleaned = cleanMediaTitleAndYear(rawDisplayTitle);
+        String vodName = cleaned.title.isEmpty() ? rawDisplayTitle : cleaned.title;
+        ScrapedMeta meta = lookupOrScrapeMetadata(vodName, cleaned.year, videos.size() > 1);
+
         StringBuilder playUrl = new StringBuilder();
         for (int i = 0; i < videos.size(); i++) {
             FsItem ep = videos.get(i);
@@ -1103,26 +1376,141 @@ final class AlistEngine implements SourceEngine {
             playUrl.append(epLabel).append('$').append(ep.path);
         }
 
-        String vodName;
-        String remarks;
-        if (videos.size() > 1 && !"/".equals(parent)) {
-            vodName = fileName(parent);
-            remarks = "共 " + videos.size() + " 集 · AList";
-        } else {
-            vodName = stripExtension(target.name);
-            String sz = formatFileSize(target.size);
-            remarks = sz.isEmpty() ? "AList 直连" : sz + " · AList";
-        }
-        String pic = !target.thumb.isEmpty() ? target.thumb : cover;
+        String pic =
+                !target.thumb.isEmpty()
+                        ? target.thumb
+                        : (!cover.isEmpty() ? cover : (meta != null ? meta.posterUrl : ""));
+        String desc =
+                meta != null && !meta.overview.isEmpty()
+                        ? meta.overview
+                        : ("OpenList 路径：" + filePath);
         JSONObject vod =
                 new JSONObject()
                         .put("vod_id", filePath)
                         .put("vod_name", vodName)
                         .put("vod_pic", pic)
+                        .put("vod_year", meta != null && !meta.year.isEmpty() ? meta.year : cleaned.year)
                         .put("vod_remarks", remarks)
-                        .put("vod_content", "AList 路径：" + filePath)
-                        .put("vod_play_from", "AList 直连")
+                        .put("vod_content", desc)
+                        .put("vod_play_from", "OpenList 原画")
                         .put("vod_play_url", playUrl.toString());
+        if (meta != null && !meta.rating.isEmpty()) {
+            vod.put("vod_douban_score", meta.rating);
+        }
+        return new JSONObject().put("list", new JSONArray().put(vod)).toString();
+    }
+
+    private String detailForMediaDirectory(String vodId, String dirPath) throws Exception {
+        ListResult top = client.listDirectory(dirPath, 1, 300);
+        String cover = client.findFolderCover(top.items);
+        List<FsItem> allVideos = new ArrayList<>();
+        List<FsItem> seasonDirs = new ArrayList<>();
+        for (FsItem item : top.items) {
+            if (item == null) continue;
+            if (!item.isDir && isVideoFile(item.name)) {
+                allVideos.add(item);
+            } else if (item.isDir && !isNoiseDirName(item.name)) {
+                seasonDirs.add(item);
+            }
+        }
+        if (allVideos.isEmpty() || hasSeasonSubdirs(seasonDirs)) {
+            Collections.sort(seasonDirs, (a, b) -> naturalCompare(a.name, b.name));
+            int cap = Math.min(12, seasonDirs.size());
+            for (int i = 0; i < cap; i++) {
+                FsItem sd = seasonDirs.get(i);
+                try {
+                    ListResult sub = client.listDirectory(sd.path, 1, 300);
+                    if (cover.isEmpty()) cover = client.findFolderCover(sub.items);
+                    for (FsItem sf : sub.items) {
+                        if (sf != null && !sf.isDir && isVideoFile(sf.name)) {
+                            allVideos.add(sf);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        Collections.sort(allVideos, (a, b) -> naturalCompare(a.path, b.path));
+        String folderTitle = fileName(dirPath);
+        CleanedMediaName cleaned = cleanMediaTitleAndYear(folderTitle);
+        String vodName = cleaned.title.isEmpty() ? folderTitle : cleaned.title;
+        boolean isSeries = allVideos.size() > 1;
+        ScrapedMeta meta = lookupOrScrapeMetadata(vodName, cleaned.year, isSeries);
+        StringBuilder playUrl = new StringBuilder();
+        for (int i = 0; i < allVideos.size(); i++) {
+            FsItem ep = allVideos.get(i);
+            if (i > 0) playUrl.append('#');
+            String epLabel = stripExtension(ep.name).replace("$", " ").replace("#", " ").trim();
+            if (epLabel.isEmpty()) epLabel = "第" + (i + 1) + "集";
+            playUrl.append(epLabel).append('$').append(ep.path);
+        }
+        String pic = !cover.isEmpty() ? cover : (meta != null ? meta.posterUrl : "");
+        String remarks =
+                isSeries
+                        ? ("共 " + allVideos.size() + " 集 · OpenList")
+                        : (allVideos.size() == 1
+                                ? formatFileSize(allVideos.get(0).size) + " · OpenList"
+                                : "OpenList");
+        JSONObject vod =
+                new JSONObject()
+                        .put("vod_id", vodId)
+                        .put("vod_name", vodName)
+                        .put("vod_pic", pic)
+                        .put("vod_year", meta != null && !meta.year.isEmpty() ? meta.year : cleaned.year)
+                        .put("vod_remarks", remarks)
+                        .put(
+                                "vod_content",
+                                meta != null && !meta.overview.isEmpty()
+                                        ? meta.overview
+                                        : ("OpenList 目录：" + dirPath))
+                        .put("vod_play_from", "OpenList 原画")
+                        .put("vod_play_url", playUrl.toString());
+        if (meta != null && !meta.rating.isEmpty()) {
+            vod.put("vod_douban_score", meta.rating);
+        }
+        return new JSONObject().put("list", new JSONArray().put(vod)).toString();
+    }
+
+    private String detailForSeriesGroup(String vodId, String dirPath, String seriesTitle)
+            throws Exception {
+        ListResult res = client.listDirectory(dirPath, 1, 300);
+        String cover = client.findFolderCover(res.items);
+        List<FsItem> matched = new ArrayList<>();
+        for (FsItem item : res.items) {
+            if (item == null || item.isDir || !isVideoFile(item.name)) continue;
+            CleanedMediaName cn = cleanMediaTitleAndYear(stripExtension(item.name));
+            if (seriesTitle.isEmpty() || seriesTitle.equalsIgnoreCase(cn.title)) {
+                matched.add(item);
+            }
+        }
+        Collections.sort(matched, (a, b) -> naturalCompare(a.name, b.name));
+        ScrapedMeta meta = lookupOrScrapeMetadata(seriesTitle, "", true);
+        StringBuilder playUrl = new StringBuilder();
+        for (int i = 0; i < matched.size(); i++) {
+            FsItem ep = matched.get(i);
+            if (i > 0) playUrl.append('#');
+            String epLabel = stripExtension(ep.name).replace("$", " ").replace("#", " ").trim();
+            if (epLabel.isEmpty()) epLabel = "第" + (i + 1) + "集";
+            playUrl.append(epLabel).append('$').append(ep.path);
+        }
+        String pic = !cover.isEmpty() ? cover : (meta != null ? meta.posterUrl : "");
+        JSONObject vod =
+                new JSONObject()
+                        .put("vod_id", vodId)
+                        .put("vod_name", seriesTitle)
+                        .put("vod_pic", pic)
+                        .put("vod_year", meta != null ? meta.year : "")
+                        .put("vod_remarks", "共 " + matched.size() + " 集 · OpenList")
+                        .put(
+                                "vod_content",
+                                meta != null && !meta.overview.isEmpty()
+                                        ? meta.overview
+                                        : ("OpenList 剧集目录：" + dirPath))
+                        .put("vod_play_from", "OpenList 原画")
+                        .put("vod_play_url", playUrl.toString());
+        if (meta != null && !meta.rating.isEmpty()) {
+            vod.put("vod_douban_score", meta.rating);
+        }
         return new JSONObject().put("list", new JSONArray().put(vod)).toString();
     }
 
@@ -1213,6 +1601,466 @@ final class AlistEngine implements SourceEngine {
                             .put("vod_remarks", sz.isEmpty() ? "视频" : sz));
         }
         return arr;
+    }
+
+    static boolean isNoiseDirName(String name) {
+        if (name == null) return true;
+        String t = name.trim();
+        if (t.isEmpty() || t.startsWith(".")) return true;
+        String low = t.toLowerCase(Locale.ROOT);
+        return low.equals("@eadir")
+                || low.equals("#recycle")
+                || low.equals("recycle")
+                || low.equals("lost+found")
+                || low.equals("subtitles")
+                || low.equals("subs")
+                || low.equals("字幕")
+                || low.equals("sample")
+                || low.equals("extras");
+    }
+
+    static boolean isGenericContainerDir(String dirName) {
+        if (dirName == null) return true;
+        String clean =
+                dirName.trim()
+                        .replaceAll("^[\\[【\\(（]+|[\\]】\\)）]+$", "")
+                        .trim()
+                        .toLowerCase(Locale.ROOT);
+        if (clean.isEmpty()) return true;
+        if (GENERIC_CONTAINER_DIRS.contains(clean)) return true;
+        return clean.endsWith("网盘")
+                || clean.endsWith("云盘")
+                || clean.endsWith("合集")
+                || clean.endsWith("专区")
+                || clean.endsWith("目录")
+                || clean.endsWith("分类");
+    }
+
+    private static boolean hasSeasonSubdirs(List<FsItem> dirs) {
+        if (dirs == null || dirs.isEmpty()) return false;
+        for (FsItem d : dirs) {
+            if (d != null && SEASON_SUBDIR_RE.matcher(d.name.trim()).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static CleanedMediaName cleanMediaTitleAndYear(String rawName) {
+        if (rawName == null) return new CleanedMediaName("", "", "");
+        String s = rawName.trim();
+        while (true) {
+            Matcher m = LEADING_BRACKET_TAG_RE.matcher(s);
+            if (!m.find()) break;
+            String rest = s.substring(m.end()).trim();
+            if (rest.isEmpty()) break;
+            s = rest;
+        }
+        String low = rawName.toLowerCase(Locale.ROOT);
+        String badge = "";
+        if (low.contains("2160p") || low.contains("4k") || low.contains("uhd")) badge = "4K";
+        else if (low.contains("1080p")) badge = "1080P";
+        if (low.contains("dovi")
+                || low.contains("dolby")
+                || low.contains("杜比")) {
+            badge = badge.isEmpty() ? "杜比" : (badge + " · 杜比");
+        } else if (low.contains("hdr")) {
+            badge = badge.isEmpty() ? "HDR" : (badge + " · HDR");
+        }
+
+        String year = "";
+        Matcher ym = YEAR_TOKEN_RE.matcher(s);
+        int yearCut = -1;
+        while (ym.find()) {
+            String cand = ym.group(1);
+            if (ym.start() >= 2) {
+                year = cand;
+                yearCut = ym.start();
+                break;
+            }
+        }
+        String head = yearCut > 0 ? s.substring(0, yearCut) : s;
+        head = RELEASE_JUNK_TAIL_RE.matcher(head).replaceFirst("");
+        // Strip episode tokens like S01E01 / E01 / 第01集 from series file names.
+        head = SERIES_SE_TAIL_RE.matcher(head).replaceFirst("");
+        head = SERIES_EP_TAIL_RE.matcher(head).replaceFirst("");
+        head =
+                head.replace('.', ' ')
+                        .replace('_', ' ')
+                        .replaceAll("[\\(（\\[【]\\s*$", "")
+                        .replaceAll("\\s{2,}", " ")
+                        .trim();
+        // If bilingual "中文名 English Title", prefer clean CJK prefix for accurate poster scraping.
+        Matcher cjkLead = BILINGUAL_CJK_LEAD_RE.matcher(head);
+        if (cjkLead.matches()) {
+            String cjkOnly = cjkLead.group(1).trim();
+            if (cjkOnly.length() >= 2) head = cjkOnly;
+        }
+        if (head.isEmpty()) {
+            head = stripExtension(rawName).trim();
+        }
+        return new CleanedMediaName(head, year, badge);
+    }
+
+    private JSONArray buildPosterWallPageJson(
+            String wallKind, int page, int perPage, List<FsItem> preloadedRoot) throws Exception {
+        List<WallEntry> all = ensurePosterWallScanned(preloadedRoot);
+        List<WallEntry> filtered = filterWallEntries(all, wallKind);
+        if (filtered.isEmpty()) return new JSONArray();
+        int from = Math.min(filtered.size(), (Math.max(1, page) - 1) * perPage);
+        int to = Math.min(filtered.size(), from + perPage);
+        List<WallEntry> slice = filtered.subList(from, to);
+        enrichWallEntriesMetadata(slice);
+        JSONArray arr = new JSONArray();
+        for (WallEntry e : slice) {
+            arr.put(wallEntryToVodJson(e));
+        }
+        return arr;
+    }
+
+    private static List<WallEntry> filterWallEntries(List<WallEntry> all, String wallKind) {
+        if (all == null || all.isEmpty()) return Collections.emptyList();
+        if (WALL_MOVIE.equals(wallKind)) {
+            List<WallEntry> out = new ArrayList<>();
+            for (WallEntry e : all) if (!e.isSeries) out.add(e);
+            return out;
+        }
+        if (WALL_SERIES.equals(wallKind)) {
+            List<WallEntry> out = new ArrayList<>();
+            for (WallEntry e : all) if (e.isSeries) out.add(e);
+            return out;
+        }
+        return all;
+    }
+
+    private List<WallEntry> ensurePosterWallScanned(List<FsItem> preloadedRoot) {
+        String cacheKey = client.config.id + "|" + client.config.rootPath;
+        long now = System.currentTimeMillis();
+        CachedWall hit = WALL_CACHE.get(cacheKey);
+        if (hit != null && now < hit.expiresAtMs && !hit.entries.isEmpty()) {
+            return hit.entries;
+        }
+        List<WallEntry> built = new ArrayList<>();
+        try {
+            List<FsItem> rootItems =
+                    preloadedRoot != null
+                            ? preloadedRoot
+                            : client.listDirectory(client.config.rootPath, 1, 120).items;
+            collectWallEntriesFromDir(client.config.rootPath, rootItems, 0, built);
+        } catch (Exception ignored) {
+        }
+        if (!built.isEmpty()) {
+            WALL_CACHE.put(cacheKey, new CachedWall(Collections.unmodifiableList(built), now + WALL_CACHE_TTL_MS));
+        }
+        return built;
+    }
+
+    private void collectWallEntriesFromDir(
+            String dirPath, List<FsItem> items, int depth, List<WallEntry> out) {
+        if (items == null || items.isEmpty() || out.size() >= 240) return;
+        String localCover = client.findFolderCover(items);
+        List<FsItem> subDirs = new ArrayList<>();
+        List<FsItem> videos = new ArrayList<>();
+        for (FsItem it : items) {
+            if (it == null) continue;
+            if (it.isDir) {
+                if (!isNoiseDirName(it.name)) subDirs.add(it);
+            } else if (isVideoFile(it.name)) {
+                videos.add(it);
+            }
+        }
+        Collections.sort(subDirs, (a, b) -> naturalCompare(a.name, b.name));
+        Collections.sort(videos, (a, b) -> naturalCompare(a.name, b.name));
+
+        // 1. Group loose video files in this directory into series groups or standalone movies.
+        if (!videos.isEmpty()) {
+            Map<String, List<FsItem>> bySeriesTitle = new LinkedHashMap<>();
+            List<FsItem> standalone = new ArrayList<>();
+            for (FsItem v : videos) {
+                String stem = stripExtension(v.name);
+                EpisodeNameCleaner.CleanedEpisode ce =
+                        EpisodeNameCleaner.clean(stem, "", Integer.MAX_VALUE);
+                boolean looksEpisodic =
+                        ce.episodeNumber != Integer.MAX_VALUE
+                                || EPISODIC_STEM_RE.matcher(stem).find();
+                if (looksEpisodic) {
+                    CleanedMediaName cn = cleanMediaTitleAndYear(stem);
+                    String key = cn.title.isEmpty() ? fileName(dirPath) : cn.title;
+                    List<FsItem> list = bySeriesTitle.get(key);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        bySeriesTitle.put(key, list);
+                    }
+                    list.add(v);
+                } else {
+                    standalone.add(v);
+                }
+            }
+            for (Map.Entry<String, List<FsItem>> e : bySeriesTitle.entrySet()) {
+                List<FsItem> eps = e.getValue();
+                if (eps.size() == 1) {
+                    standalone.add(eps.get(0));
+                    continue;
+                }
+                CleanedMediaName cn = cleanMediaTitleAndYear(stripExtension(eps.get(0).name));
+                long bytes = 0L;
+                String thumb = localCover;
+                for (FsItem ep : eps) {
+                    bytes += ep.size;
+                    if (thumb.isEmpty() && !ep.thumb.isEmpty()) thumb = ep.thumb;
+                }
+                out.add(
+                        new WallEntry(
+                                SERIES_GROUP_PREFIX + dirPath + "|" + e.getKey(),
+                                e.getKey(),
+                                e.getKey(),
+                                cn.year,
+                                cn.qualityBadge,
+                                true,
+                                eps.size(),
+                                bytes,
+                                thumb));
+            }
+            for (FsItem mov : standalone) {
+                CleanedMediaName cn = cleanMediaTitleAndYear(stripExtension(mov.name));
+                out.add(
+                        new WallEntry(
+                                mov.path,
+                                cn.title,
+                                mov.name,
+                                cn.year,
+                                cn.qualityBadge,
+                                false,
+                                1,
+                                mov.size,
+                                !mov.thumb.isEmpty() ? mov.thumb : localCover));
+            }
+        }
+
+        if (depth >= 2 || subDirs.isEmpty() || out.size() >= 240) return;
+
+        // 2. Fetch child directories concurrently to classify dedicated show/movie folders vs
+        // container folders (such as /夸克网盘/电影, /夸克网盘/剧集).
+        int cap = Math.min(depth == 0 ? 18 : 28, subDirs.size());
+        List<Future<ListResult>> futures = new ArrayList<>(cap);
+        for (int i = 0; i < cap; i++) {
+            final FsItem sd = subDirs.get(i);
+            futures.add(SCAN_POOL.submit(() -> client.listDirectory(sd.path, 1, 100)));
+        }
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6500L);
+        for (int i = 0; i < cap && out.size() < 240; i++) {
+            FsItem sd = subDirs.get(i);
+            List<FsItem> children = null;
+            long remNs = Math.max(40_000_000L, deadlineNs - System.nanoTime());
+            try {
+                ListResult lr = futures.get(i).get(remNs, TimeUnit.NANOSECONDS);
+                if (lr != null) children = lr.items;
+            } catch (Throwable ignored) {
+                futures.get(i).cancel(false);
+            }
+            if (children == null || children.isEmpty()) continue;
+
+            int childVideos = 0;
+            long childVideoBytes = 0L;
+            List<FsItem> grandDirs = new ArrayList<>();
+            for (FsItem ch : children) {
+                if (ch == null) continue;
+                if (ch.isDir) {
+                    if (!isNoiseDirName(ch.name)) grandDirs.add(ch);
+                } else if (isVideoFile(ch.name)) {
+                    childVideos++;
+                    childVideoBytes += ch.size;
+                }
+            }
+            boolean genericBucket = isGenericContainerDir(sd.name);
+            boolean seasonLayout = !genericBucket && hasSeasonSubdirs(grandDirs);
+            if (!genericBucket && (childVideos > 0 || seasonLayout)) {
+                CleanedMediaName cn = cleanMediaTitleAndYear(sd.name);
+                String childCover = client.findFolderCover(children);
+                if (childCover.isEmpty()) childCover = sd.thumb;
+                boolean isSeries = childVideos > 1 || seasonLayout;
+                out.add(
+                        new WallEntry(
+                                MEDIA_DIR_PREFIX + sd.path,
+                                cn.title,
+                                sd.name,
+                                cn.year,
+                                cn.qualityBadge,
+                                isSeries,
+                                childVideos,
+                                childVideoBytes,
+                                childCover));
+            } else {
+                collectWallEntriesFromDir(sd.path, children, depth + 1, out);
+            }
+        }
+    }
+
+    private void enrichWallEntriesMetadata(List<WallEntry> slice) {
+        if (slice == null || slice.isEmpty()) return;
+        List<WallEntry> missing = new ArrayList<>();
+        for (WallEntry e : slice) {
+            String key = e.cleanTitle.toLowerCase(Locale.ROOT) + "|" + e.year;
+            ScrapedMeta hit = SCRAPE_META_CACHE.get(key);
+            if (hit != null) {
+                e.scraped = hit;
+            } else if (!e.cleanTitle.isEmpty()) {
+                missing.add(e);
+            }
+        }
+        if (missing.isEmpty()) return;
+        List<Future<ScrapedMeta>> tasks = new ArrayList<>(missing.size());
+        for (final WallEntry target : missing) {
+            tasks.add(
+                    SCAN_POOL.submit(
+                            () ->
+                                    lookupOrScrapeMetadata(
+                                            target.cleanTitle, target.year, target.isSeries)));
+        }
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3800L);
+        for (int i = 0; i < missing.size(); i++) {
+            long remNs = Math.max(25_000_000L, deadlineNs - System.nanoTime());
+            try {
+                ScrapedMeta m = tasks.get(i).get(remNs, TimeUnit.NANOSECONDS);
+                if (m != null) missing.get(i).scraped = m;
+            } catch (Throwable ignored) {
+                tasks.get(i).cancel(false);
+            }
+        }
+    }
+
+    private ScrapedMeta lookupOrScrapeMetadata(
+            String cleanTitle, String yearHint, boolean preferSeries) {
+        if (cleanTitle == null || cleanTitle.trim().isEmpty()) return null;
+        if (activity != null && activity.privateMode) return null;
+        String normTitle = SeasonParser.stripSeriesEditionSuffix(cleanTitle).trim();
+        if (normTitle.isEmpty()) normTitle = cleanTitle.trim();
+        String cacheKey = normTitle.toLowerCase(Locale.ROOT) + "|" + (yearHint == null ? "" : yearHint);
+        ScrapedMeta cached = SCRAPE_META_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+
+        // 1. TMDB artwork + rating + overview (when running inside MainActivity)
+        if (activity != null && TmdbService.isAllowedForArtwork(activity)) {
+            try {
+                String enc = URLEncoder.encode(normTitle, "UTF-8");
+                String endpoint =
+                        (preferSeries ? "/search/tv" : "/search/multi")
+                                + "?language=zh-CN&include_adult=false&query="
+                                + enc
+                                + (yearHint != null && yearHint.length() == 4
+                                        ? (preferSeries
+                                                ? "&first_air_date_year=" + yearHint
+                                                : "&year=" + yearHint)
+                                        : "");
+                JSONObject res = TmdbService.studioJson(activity, endpoint);
+                JSONArray results = res == null ? null : res.optJSONArray("results");
+                if ((results == null || results.length() == 0) && yearHint != null && !yearHint.isEmpty()) {
+                    res =
+                            TmdbService.studioJson(
+                                    activity,
+                                    "/search/multi?language=zh-CN&include_adult=false&query="
+                                            + enc);
+                    results = res == null ? null : res.optJSONArray("results");
+                }
+                if (results != null) {
+                    for (int i = 0; i < results.length(); i++) {
+                        JSONObject r = results.optJSONObject(i);
+                        if (r == null) continue;
+                        String mt = r.optString("media_type", preferSeries ? "tv" : "movie");
+                        if ("person".equalsIgnoreCase(mt)) continue;
+                        String pPath = r.optString("poster_path", "").trim();
+                        if (pPath.isEmpty()) continue;
+                        String poster = TmdbService.imageUrl(activity, pPath, "w500");
+                        String date =
+                                r.optString(
+                                        "first_air_date", r.optString("release_date", ""));
+                        String yr = date.length() >= 4 ? date.substring(0, 4) : (yearHint == null ? "" : yearHint);
+                        double vote = r.optDouble("vote_average", 0.0);
+                        String score =
+                                vote >= 1.0 && vote <= 10.0
+                                        ? String.format(Locale.US, "%.1f", vote)
+                                        : "";
+                        String ov = r.optString("overview", "").trim();
+                        ScrapedMeta found =
+                                new ScrapedMeta(
+                                        poster, yr, score, ov, "tv".equalsIgnoreCase(mt));
+                        SCRAPE_META_CACHE.put(cacheKey, found);
+                        return found;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // 2. Keyless Douban subject_suggest fallback (skip only in headless loopback unit mocks)
+        try {
+            String host = URI.create(client.config.baseUrl).getHost();
+            if (activity != null || !ProxyAddress.isLoopbackHost(host)) {
+                String enc = URLEncoder.encode(normTitle, "UTF-8");
+                okhttp3.Request req =
+                        new okhttp3.Request.Builder()
+                                .url("https://movie.douban.com/j/subject_suggest?q=" + enc)
+                                .header("Referer", "https://movie.douban.com/")
+                                .header("User-Agent", Cms.MOBILE_USER_AGENT)
+                                .build();
+                try (okhttp3.Response resp =
+                        MoviePlayer.mediaHttpClient().newCall(req).execute()) {
+                    if (resp.isSuccessful() && resp.body() != null) {
+                        String body = resp.body().string();
+                        if (body != null && body.trim().startsWith("[")) {
+                            JSONArray arr = new JSONArray(body);
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject it = arr.optJSONObject(i);
+                                if (it == null) continue;
+                                if ("celebrity".equalsIgnoreCase(it.optString("type", ""))) {
+                                    continue;
+                                }
+                                String img =
+                                        MobileCastAvatarService.upgradeToHdPhotoUrl(
+                                                it.optString("img", ""), false);
+                                if (img.isEmpty()) continue;
+                                String yr = it.optString("year", yearHint == null ? "" : yearHint);
+                                ScrapedMeta found =
+                                        new ScrapedMeta(img, yr, "", "", preferSeries);
+                                SCRAPE_META_CACHE.put(cacheKey, found);
+                                return found;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private JSONObject wallEntryToVodJson(WallEntry e) throws Exception {
+        ScrapedMeta m = e.scraped;
+        String pic = !e.localCover.isEmpty() ? e.localCover : (m != null ? m.posterUrl : "");
+        String yr = !e.year.isEmpty() ? e.year : (m != null ? m.year : "");
+        StringBuilder rem = new StringBuilder();
+        if (!e.qualityBadge.isEmpty()) rem.append(e.qualityBadge);
+        if (e.isSeries && e.episodeCount > 0) {
+            if (rem.length() > 0) rem.append(" · ");
+            rem.append("共").append(e.episodeCount).append("集");
+        } else if (!e.isSeries && e.totalBytes > 0L && rem.length() == 0) {
+            rem.append(formatFileSize(e.totalBytes));
+        }
+        if (rem.length() == 0) rem.append(e.isSeries ? "剧集" : "电影");
+        JSONObject o =
+                new JSONObject()
+                        .put("vod_id", e.vodId)
+                        .put("vod_name", e.cleanTitle.isEmpty() ? e.rawName : e.cleanTitle)
+                        .put("vod_pic", pic)
+                        .put("vod_year", yr)
+                        .put("vod_remarks", rem.toString());
+        if (m != null && !m.rating.isEmpty()) {
+            o.put("vod_douban_score", m.rating);
+        }
+        if (m != null && !m.overview.isEmpty()) {
+            o.put("vod_content", m.overview);
+        }
+        return o;
     }
 
     @Override

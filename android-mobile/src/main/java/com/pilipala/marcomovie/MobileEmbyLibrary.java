@@ -12,6 +12,27 @@ public final class MobileEmbyLibrary {
     public static final String LIVE_CATALOG_PREFIX = "mmemby://live-catalog?account=";
     public static final String LIVE_PLAY_PREFIX = "mmemby://live?";
     private static final int PAGE_SIZE = 40;
+    private static final long GET_CACHE_TTL_MS = 60_000L;
+    private static final Map<String, CachedResponse> RESPONSE_CACHE =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, CachedResponse>(128, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<String, CachedResponse> eldest) {
+                            return size() > 160;
+                        }
+                    });
+
+    private static final class CachedResponse {
+        final String rawJson;
+        final long expiresAtMs;
+
+        CachedResponse(String rawJson, long expiresAtMs) {
+            this.rawJson = rawJson;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
     private final String base, user, token, device, account;
 
     public String accountId() {
@@ -394,10 +415,14 @@ public final class MobileEmbyLibrary {
                 throw new IOException("Emby 拒绝跨源重定向以保护账号凭据");
             }
             HttpURLConnection c = (HttpURLConnection) new URL(currentUrl).openConnection();
+            boolean reuseSocket = false;
             try {
                 c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(10000);
-                c.setReadTimeout(15000);
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(12000);
+                c.setUseCaches(false);
+                c.setRequestProperty("Connection", "keep-alive");
+                c.setRequestProperty("Accept-Encoding", "gzip");
                 c.setRequestProperty("Authorization", authHeader);
                 c.setRequestProperty("X-Emby-Authorization", authHeader);
                 c.setRequestProperty("User-Agent", "MarcoMovie/1.0");
@@ -407,9 +432,11 @@ public final class MobileEmbyLibrary {
                     c.setRequestMethod("POST");
                     c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                     c.setDoOutput(true);
+                    byte[] payload = body.toString().getBytes("UTF-8");
+                    c.setFixedLengthStreamingMode(payload.length);
                     OutputStream stream = c.getOutputStream();
                     try {
-                        stream.write(body.toString().getBytes("UTF-8"));
+                        stream.write(payload);
                     } finally {
                         stream.close();
                     }
@@ -421,6 +448,12 @@ public final class MobileEmbyLibrary {
                         || status == 307
                         || status == 308) {
                     String loc = c.getHeaderField("Location");
+                    try {
+                        InputStream redirIn = c.getInputStream();
+                        if (redirIn != null) redirIn.close();
+                        reuseSocket = true;
+                    } catch (Exception ignored) {
+                    }
                     if (loc == null || loc.trim().length() == 0) {
                         throw new IOException("Emby 重定向地址缺失（HTTP " + status + "）");
                     }
@@ -439,15 +472,30 @@ public final class MobileEmbyLibrary {
                 if (status == 401 || status == 403) throw new IOException("Emby 拒绝访问，请检查账号或重新登录");
                 if (status < 200 || status >= 300)
                     throw new IOException("Emby 请求失败（HTTP " + status + "）");
-                InputStream in = c.getInputStream();
+                if (status == 204) {
+                    try {
+                        InputStream emptyIn = c.getInputStream();
+                        if (emptyIn != null) emptyIn.close();
+                    } catch (Exception ignored) {
+                    }
+                    reuseSocket = true;
+                    return new JSONObject();
+                }
+                InputStream rawIn = c.getInputStream();
+                String enc = c.getContentEncoding();
+                InputStream in =
+                        (enc != null && enc.toLowerCase(Locale.US).contains("gzip"))
+                                ? new java.util.zip.GZIPInputStream(rawIn)
+                                : rawIn;
                 try {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
+                    ByteArrayOutputStream out = new ByteArrayOutputStream(16384);
+                    byte[] buf = new byte[16384];
                     int n;
                     while ((n = in.read(buf)) != -1) {
-                        if (out.size() + n > 4 * 1024 * 1024) throw new IOException("Emby 响应过大");
+                        if (out.size() + n > 8 * 1024 * 1024) throw new IOException("Emby 响应过大");
                         out.write(buf, 0, n);
                     }
+                    reuseSocket = true;
                     if (out.size() == 0) return new JSONObject();
                     try {
                         return new JSONObject(out.toString("UTF-8"));
@@ -463,7 +511,11 @@ public final class MobileEmbyLibrary {
                                 + sslErr.getMessage(),
                         sslErr);
             } finally {
-                c.disconnect();
+                // Keep warm TCP/TLS sockets in Java/Android's HTTP keep-alive pool after normal
+                // responses; only disconnect broken/unconsumed connections.
+                if (!reuseSocket) {
+                    c.disconnect();
+                }
             }
         }
         throw new IOException("Emby 重定向次数过多");
@@ -1364,7 +1416,23 @@ public final class MobileEmbyLibrary {
     }
 
     private JSONObject get(String path) throws Exception {
-        return request(base + path, device, token, null);
+        String cacheKey = account + "|" + path;
+        long now = System.currentTimeMillis();
+        boolean cacheable = !path.contains("Fields=MediaSources,MediaStreams");
+        if (cacheable) {
+            CachedResponse hit = RESPONSE_CACHE.get(cacheKey);
+            if (hit != null && now < hit.expiresAtMs) {
+                return new JSONObject(hit.rawJson);
+            }
+        }
+        JSONObject fresh = request(base + path, device, token, null);
+        if (cacheable && fresh != null) {
+            String serialized = fresh.toString();
+            if (serialized.length() <= 512 * 1024) {
+                RESPONSE_CACHE.put(cacheKey, new CachedResponse(serialized, now + GET_CACHE_TTL_MS));
+            }
+        }
+        return fresh;
     }
 
     private JSONObject card(JSONObject i) throws Exception {
@@ -1384,7 +1452,7 @@ public final class MobileEmbyLibrary {
                                 base
                                         + "/Items/"
                                         + id
-                                        + "/Images/Primary?maxWidth=500&tag="
+                                        + "/Images/Primary?maxWidth=360&quality=80&tag="
                                         + encode(tag)
                                         + "#mm-emby="
                                         + account);
@@ -1416,7 +1484,7 @@ public final class MobileEmbyLibrary {
         String path =
                 "/Users/"
                         + user
-                        + "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video&Fields=Overview,ProductionYear,CommunityRating&Limit="
+                        + "/Items?Recursive=true&IncludeItemTypes=Movie,Series,Video&Fields=ProductionYear,CommunityRating&EnableUserData=false&ImageTypeLimit=1&EnableImageTypes=Primary&Limit="
                         + PAGE_SIZE
                         + "&StartIndex="
                         + start;
@@ -1439,20 +1507,29 @@ public final class MobileEmbyLibrary {
     }
 
     public JSONObject detail(String id) throws Exception {
+        String segId = segment(id);
         JSONObject item =
-                get("/Users/" + user + "/Items/" + segment(id) + "?Fields=MediaSources,Overview");
+                get(
+                        "/Users/"
+                                + user
+                                + "/Items/"
+                                + segId
+                                + "?Fields=MediaSources,Overview,ProductionYear,CommunityRating&EnableUserData=false");
         JSONObject video = card(item);
         List<String> lines = new ArrayList<String>();
         if (item.optString("Type").equals("Series")) {
             int start = 0;
             while (start < 10000) {
+                // Omit Fields=MediaSources on /Episodes (which forced NAS servers to join and
+                // serialize multi-megabyte MediaStreams arrays across hundreds of episodes);
+                // resolve() negotiates /PlaybackInfo on demand for the single clicked episode.
                 JSONObject page =
                         get(
                                 "/Shows/"
-                                        + segment(id)
+                                        + segId
                                         + "/Episodes?UserId="
                                         + user
-                                        + "&Fields=MediaSources&Limit=200&StartIndex="
+                                        + "&EnableUserData=false&EnableImages=false&Limit=500&StartIndex="
                                         + start);
                 JSONArray episodes = page.getJSONArray("Items");
                 for (int i = 0; i < episodes.length(); i++)
@@ -1461,7 +1538,9 @@ public final class MobileEmbyLibrary {
                 if (episodes.length() == 0 || start >= page.optInt("TotalRecordCount", start))
                     break;
             }
-        } else addEpisode(lines, item);
+        } else {
+            addEpisode(lines, item);
+        }
         StringBuilder flat = new StringBuilder();
         for (String e : lines) {
             if (flat.length() > 0) flat.append('#');

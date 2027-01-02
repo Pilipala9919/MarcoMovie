@@ -890,6 +890,8 @@ final class MobileRootShell {
                 out.add(new DockQuickAction("lib_sync", "云同步", MobileIcons.IC_CLOUD_SYNC));
                 break;
             case TAB_SETTINGS:
+                out.add(new DockQuickAction("mode_library", "资源库模式", MobileIcons.IC_FOLDER));
+                out.add(new DockQuickAction("mode_subscription", "订阅源模式", MobileIcons.IC_DISCOVER));
                 out.add(new DockQuickAction("open_wallet_hub", "源与资源卡包", MobileIcons.IC_FOLDER));
                 out.add(new DockQuickAction("toggle_theme", "切换日夜模式", MobileIcons.IC_MOON));
                 out.add(
@@ -1459,13 +1461,39 @@ final class MobileRootShell {
     }
 
     void resolveActiveSite() {
+        String prevActiveKey = activeSite != null && activeSite.key != null ? activeSite.key : "";
         activeSite = null;
+        int contentMode =
+                Prefs.clampAppContentMode(
+                        a.mobilePrefs()
+                                .getInt(Prefs.APP_CONTENT_MODE, Prefs.CONTENT_MODE_SUBSCRIPTION));
+        String saved = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        if (contentMode == Prefs.CONTENT_MODE_LIBRARY) {
+            List<Cms.Site> libs = collectMediaLibrarySites(a);
+            for (Cms.Site lib : libs) {
+                if (lib != null && lib.key.equals(saved)) {
+                    activeSite = lib;
+                    return;
+                }
+            }
+            if (!prevActiveKey.isEmpty()) {
+                for (Cms.Site lib : libs) {
+                    if (lib != null && lib.key.equals(prevActiveKey)) {
+                        activeSite = lib;
+                        return;
+                    }
+                }
+            }
+            if (!libs.isEmpty()) {
+                activeSite = libs.get(0);
+            }
+            return;
+        }
         if (a.config == null || a.config.sites.isEmpty()) return;
-        String saved = a.prefs.getString(Prefs.SELECTED_SITE, "");
         String rawSkip = a.prefs.getString(Prefs.RECOVERED_SKIP_SITE, "");
         String skipSite = rawSkip == null ? "" : rawSkip.trim();
         for (Cms.Site s : a.config.sites) {
-            if (s.key.equals(saved) && a.available(s)) {
+            if (!isMediaLibrarySite(s) && s.key.equals(saved) && a.available(s)) {
                 activeSite = s;
                 if (!skipSite.isEmpty()) {
                     a.prefs.edit().putString(Prefs.RECOVERED_SKIP_SITE, "").apply();
@@ -1479,7 +1507,8 @@ final class MobileRootShell {
         // switch-source and manual retry controls instead of looping back into the crashed site.
         // Prefer genuine VOD media sites over utility/config pseudo-sites on cold import fallback.
         for (Cms.Site s : a.config.sites) {
-            if (a.available(s)
+            if (!isMediaLibrarySite(s)
+                    && a.available(s)
                     && (skipSite.isEmpty() || !s.key.equals(skipSite))
                     && !MobileSearchPage.isNonMediaUtilitySite(s)) {
                 activeSite = s;
@@ -1493,7 +1522,9 @@ final class MobileRootShell {
             }
         }
         for (Cms.Site s : a.config.sites) {
-            if (a.available(s) && (skipSite.isEmpty() || !s.key.equals(skipSite))) {
+            if (!isMediaLibrarySite(s)
+                    && a.available(s)
+                    && (skipSite.isEmpty() || !s.key.equals(skipSite))) {
                 activeSite = s;
                 android.content.SharedPreferences.Editor ed =
                         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key);
@@ -2851,21 +2882,44 @@ final class MobileRootShell {
 
             int iconId = act.iconId;
             String label = act.label;
+            int curContentMode =
+                    Prefs.clampAppContentMode(
+                            a.mobilePrefs()
+                                    .getInt(
+                                            Prefs.APP_CONTENT_MODE,
+                                            Prefs.CONTENT_MODE_SUBSCRIPTION));
+            boolean isActiveModeRow =
+                    ("mode_library".equals(act.id)
+                                    && curContentMode == Prefs.CONTENT_MODE_LIBRARY)
+                            || ("mode_subscription".equals(act.id)
+                                    && curContentMode == Prefs.CONTENT_MODE_SUBSCRIPTION);
             if ("toggle_theme".equals(act.id)) {
                 iconId = p.isDark ? MobileIcons.IC_SUN : MobileIcons.IC_MOON;
                 label = p.isDark ? "切换浅色日间" : "切换深色夜间";
             } else if ("toggle_shell_style".equals(act.id)) {
                 label = shellChromeToggleMenuLabel(resolveShellChromeStyle(a));
             }
-            MobileIcons.IconView ic = MobileIcons.create(a, iconId, 16.5f, p.textSecondary);
+            MobileIcons.IconView ic =
+                    MobileIcons.create(
+                            a, iconId, 16.5f, isActiveModeRow ? p.accent : p.textSecondary);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f));
             ilp.rightMargin = a.dp(10);
             row.addView(ic, ilp);
 
-            TextView tv = a.text(label, 14f, p.textPrimary);
+            TextView tv = a.text(label, 14f, isActiveModeRow ? p.accent : p.textPrimary);
+            if (isActiveModeRow) tv.setTypeface(null, Typeface.BOLD);
             tv.setSingleLine(true);
             tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(tv, new LinearLayout.LayoutParams(0, -2, 1f));
+            if (isActiveModeRow) {
+                MobileIcons.IconView ck =
+                        MobileIcons.create(a, MobileIcons.IC_CHECK, 14f, p.accent);
+                ck.setStrokeWidthUnits(2.3f);
+                LinearLayout.LayoutParams cklp =
+                        new LinearLayout.LayoutParams(a.dp(14f), a.dp(14f));
+                cklp.leftMargin = a.dp(6);
+                row.addView(ck, cklp);
+            }
 
             MobileMotion.bindPress(row, 0.96f);
             row.setOnClickListener(
@@ -3151,8 +3205,23 @@ final class MobileRootShell {
             case "lib_sync":
                 CloudSyncDialog.show(a, () -> switchTab(activeTab, true));
                 break;
+            case "mode_library":
+                switchAppContentMode(Prefs.CONTENT_MODE_LIBRARY);
+                break;
+            case "mode_subscription":
+                switchAppContentMode(Prefs.CONTENT_MODE_SUBSCRIPTION);
+                break;
             case "open_wallet_hub":
-                MobileWalletCardDeck.show(a, MobileWalletCardDeck.TAB_SUBSCRIPTIONS);
+                MobileWalletCardDeck.show(
+                        a,
+                        Prefs.clampAppContentMode(
+                                                a.mobilePrefs()
+                                                        .getInt(
+                                                                Prefs.APP_CONTENT_MODE,
+                                                                Prefs.CONTENT_MODE_SUBSCRIPTION))
+                                        == Prefs.CONTENT_MODE_LIBRARY
+                                ? MobileWalletCardDeck.TAB_MEDIA_LIBRARY
+                                : MobileWalletCardDeck.TAB_SUBSCRIPTIONS);
                 break;
             case "toggle_theme":
                 boolean currentlyDark = MobileTheme.isDark(a);
@@ -3215,6 +3284,98 @@ final class MobileRootShell {
         return null;
     }
 
+    static boolean isMediaLibrarySite(Cms.Site site) {
+        if (site == null || site.api == null) return false;
+        return site.api.startsWith(AlistEngine.PREFIX)
+                || site.api.startsWith(MobileEmbyLibrary.PREFIX);
+    }
+
+    private static Cms.Site mediaSiteFromJson(org.json.JSONObject j) {
+        if (j == null) return null;
+        String key = j.optString("key", "").trim();
+        String api = j.optString("api", "").trim();
+        if (key.isEmpty() || api.isEmpty()) return null;
+        Cms.Site s = new Cms.Site();
+        s.key = key;
+        s.name = j.optString("name", key);
+        s.type = j.optInt("type", 4);
+        s.api = api;
+        s.searchable = j.optInt("searchable", 1) != 0;
+        s.quickSearch = j.optInt("quickSearch", 1) != 0;
+        return s;
+    }
+
+    static List<Cms.Site> collectMediaLibrarySites(MainActivity a) {
+        List<Cms.Site> out = new ArrayList<>();
+        if (a == null) return out;
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
+        if (a.config != null && a.config.sites != null) {
+            for (Cms.Site s : a.config.sites) {
+                if (isMediaLibrarySite(s) && seenKeys.add(s.key)) {
+                    out.add(s);
+                }
+            }
+        }
+        for (AlistEngine.MountConfig m : AlistAccounts.list(a)) {
+            if (m == null || !seenKeys.add(m.siteKey())) continue;
+            try {
+                Cms.Site s = mediaSiteFromJson(AlistAccounts.toSiteJson(m));
+                if (s != null) out.add(s);
+            } catch (Exception ignored) {
+            }
+        }
+        for (org.json.JSONObject ej : MobileEmbyAccounts.listSaved(a)) {
+            Cms.Site es = mediaSiteFromJson(ej);
+            if (es != null && seenKeys.add(es.key)) {
+                out.add(es);
+            }
+        }
+        return out;
+    }
+
+    void switchAppContentMode(int targetMode) {
+        int clamped = Prefs.clampAppContentMode(targetMode);
+        a.mobilePrefs().edit().putInt(Prefs.APP_CONTENT_MODE, clamped).apply();
+        if (clamped == Prefs.CONTENT_MODE_LIBRARY) {
+            List<Cms.Site> libs = collectMediaLibrarySites(a);
+            if (!libs.isEmpty() && !isMediaLibrarySite(activeSite)) {
+                activeSite = libs.get(0);
+            }
+            if (activeSite != null && activeSite.key != null && a.prefs != null) {
+                a.prefs.edit().putString(Prefs.SELECTED_SITE, activeSite.key).apply();
+            }
+            a.toast("已切换至资源库模式");
+        } else {
+            if (isMediaLibrarySite(activeSite) && a.config != null && a.config.sites != null) {
+                activeSite = null;
+                for (Cms.Site s : a.config.sites) {
+                    if (s != null
+                            && !isMediaLibrarySite(s)
+                            && a.available(s)
+                            && !MobileSearchPage.isNonMediaUtilitySite(s)) {
+                        activeSite = s;
+                        break;
+                    }
+                }
+                if (activeSite == null) {
+                    for (Cms.Site s : a.config.sites) {
+                        if (s != null && !isMediaLibrarySite(s) && a.available(s)) {
+                            activeSite = s;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (activeSite != null && activeSite.key != null && a.prefs != null) {
+                a.prefs.edit().putString(Prefs.SELECTED_SITE, activeSite.key).apply();
+            }
+            a.toast("已切换至订阅源模式");
+        }
+        cachedHomeSiteKey = null;
+        primaryPageRendered[0] = false;
+        switchTab(TAB_HOME, true);
+    }
+
     /**
      * Consolidated Source / Multi-Depot / Netdisk & Config Drawer opened from the top-right Marco
      * Movie Brand Hub pill — replaces cramped multi-pill headers with one calm control sheet.
@@ -3273,7 +3434,60 @@ final class MobileRootShell {
         stCol.addView(stSub);
         statusCard.addView(stCol, new LinearLayout.LayoutParams(0, -2, 1f));
         content.addView(statusCard, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(content, 10);
+
+        // Dual-board mode switcher: 订阅源板块 vs 资源库板块
+        int curMode =
+                Prefs.clampAppContentMode(
+                        a.mobilePrefs()
+                                .getInt(Prefs.APP_CONTENT_MODE, Prefs.CONTENT_MODE_SUBSCRIPTION));
+        LinearLayout modeBar = a.row();
+        modeBar.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        modeBar.setBackground(MobileTheme.subtleBg(a, 14));
+        TextView subModeBtn =
+                a.text(
+                        "订阅源模式",
+                        13f,
+                        curMode == Prefs.CONTENT_MODE_SUBSCRIPTION ? p.accentOnFill : p.textPrimary);
+        subModeBtn.setTypeface(null, Typeface.BOLD);
+        subModeBtn.setGravity(Gravity.CENTER);
+        subModeBtn.setBackground(
+                curMode == Prefs.CONTENT_MODE_SUBSCRIPTION
+                        ? MobileTheme.accentPillBg(a, 10)
+                        : null);
+        MobileMotion.bindPress(subModeBtn, 0.96f);
+        subModeBtn.setOnClickListener(
+                v -> {
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    switchAppContentMode(Prefs.CONTENT_MODE_SUBSCRIPTION);
+                });
+        modeBar.addView(
+                subModeBtn,
+                withRightMargin(new LinearLayout.LayoutParams(0, a.dp(36), 1f), a.dp(4)));
+
+        TextView libModeBtn =
+                a.text(
+                        "资源库模式（海报墙）",
+                        13f,
+                        curMode == Prefs.CONTENT_MODE_LIBRARY ? p.accentOnFill : p.textPrimary);
+        libModeBtn.setTypeface(null, Typeface.BOLD);
+        libModeBtn.setGravity(Gravity.CENTER);
+        libModeBtn.setBackground(
+                curMode == Prefs.CONTENT_MODE_LIBRARY ? MobileTheme.accentPillBg(a, 10) : null);
+        MobileMotion.bindPress(libModeBtn, 0.96f);
+        libModeBtn.setOnClickListener(
+                v -> {
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    switchAppContentMode(Prefs.CONTENT_MODE_LIBRARY);
+                });
+        modeBar.addView(libModeBtn, new LinearLayout.LayoutParams(0, a.dp(36), 1f));
+        content.addView(modeBar, new LinearLayout.LayoutParams(-1, -2));
         a.gap(content, 12);
+
+        TextView subSecTitle = a.text("板块一 · 订阅源", 12f, p.textSecondary);
+        subSecTitle.setTypeface(null, Typeface.BOLD);
+        subSecTitle.setPadding(a.dp(4), 0, a.dp(4), a.dp(6));
+        content.addView(subSecTitle);
 
         // 2. Three main hub cards: 换源 / 多仓 / 配置
         LinearLayout hubRow = a.row();
@@ -3329,6 +3543,71 @@ final class MobileRootShell {
                         }),
                 new LinearLayout.LayoutParams(0, -2, 1f));
         content.addView(hubRow, new LinearLayout.LayoutParams(-1, -2));
+
+        // 2B. Media Library section: OpenList/AList Poster Wall, Emby, and Personal Cloud Drives
+        a.gap(content, 12);
+        TextView libSecTitle = a.text("板块二 · 资源库（海报墙 & 网盘）", 12f, p.textSecondary);
+        libSecTitle.setTypeface(null, Typeface.BOLD);
+        libSecTitle.setPadding(a.dp(4), 0, a.dp(4), a.dp(6));
+        content.addView(libSecTitle);
+
+        LinearLayout libRow = a.row();
+        libRow.setBaselineAligned(false);
+        int alistCount = AlistAccounts.list(a).size();
+        final int embyCount = MobileEmbyAccounts.listSaved(a).size();
+        libRow.addView(
+                buildHubActionTile(
+                        p,
+                        "hub-openlist-wall",
+                        MobileIcons.IC_FOLDER,
+                        0xFF0EA5E9,
+                        "OpenList 海报墙",
+                        alistCount > 0 ? ("已挂载 " + alistCount + " 个") : "挂载夸克等",
+                        () -> {
+                            if (handleRef[0] != null) handleRef[0].dismiss();
+                            AlistAccounts.openManager(
+                                    a, () -> switchAppContentMode(Prefs.CONTENT_MODE_LIBRARY));
+                        }),
+                withRightMargin(new LinearLayout.LayoutParams(0, -2, 1f), gapPx));
+        libRow.addView(
+                buildHubActionTile(
+                        p,
+                        "hub-emby-library",
+                        MobileIcons.IC_PLAY,
+                        0xFF10B981,
+                        "Emby 媒体库",
+                        embyCount > 0 ? ("已连 " + embyCount + " 台") : "连接服务器",
+                        () -> {
+                            if (handleRef[0] != null) handleRef[0].dismiss();
+                            if (embyCount > 0) {
+                                MobileWalletCardDeck.show(
+                                        a, MobileWalletCardDeck.TAB_MEDIA_LIBRARY);
+                            } else {
+                                MobileEmbyAccounts.connect(
+                                        a,
+                                        site ->
+                                                a.ui.post(
+                                                        () ->
+                                                                switchAppContentMode(
+                                                                        Prefs
+                                                                                .CONTENT_MODE_LIBRARY)));
+                            }
+                        }),
+                withRightMargin(new LinearLayout.LayoutParams(0, -2, 1f), gapPx));
+        libRow.addView(
+                buildHubActionTile(
+                        p,
+                        "hub-personal-drives",
+                        MobileIcons.IC_CLOUD_SYNC,
+                        0xFFF59E0B,
+                        "网盘与卡包",
+                        driveCount > 0 ? ("已登 " + driveCount + " 个网盘") : "夸克/百度/阿里",
+                        () -> {
+                            if (handleRef[0] != null) handleRef[0].dismiss();
+                            MobileWalletCardDeck.show(a, MobileWalletCardDeck.TAB_MEDIA_LIBRARY);
+                        }),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+        content.addView(libRow, new LinearLayout.LayoutParams(-1, -2));
 
         // 3. Instant 1-tap quick-switch strip for top available sites
         if (hasConfig) {
@@ -3820,17 +4099,35 @@ final class MobileRootShell {
 
     void switchActiveVodSiteInPlace(Cms.Site nextSite) {
         if (nextSite == null) return;
+        int wantMode =
+                isMediaLibrarySite(nextSite)
+                        ? Prefs.CONTENT_MODE_LIBRARY
+                        : Prefs.CONTENT_MODE_SUBSCRIPTION;
+        int curMode =
+                Prefs.clampAppContentMode(
+                        a.mobilePrefs()
+                                .getInt(Prefs.APP_CONTENT_MODE, Prefs.CONTENT_MODE_SUBSCRIPTION));
+        if (curMode != wantMode) {
+            a.mobilePrefs().edit().putInt(Prefs.APP_CONTENT_MODE, wantMode).apply();
+        }
+        if (nextSite.key != null && !nextSite.key.isEmpty() && a.prefs != null) {
+            a.prefs.edit().putString(Prefs.SELECTED_SITE, nextSite.key).apply();
+        }
         this.activeSite = nextSite;
         refreshDynamicPill(false);
         FrameLayout homeSlot = slotForTab(TAB_HOME);
-        if (homeSlot != null && MobileHomePage.switchSiteInPlaceIfAttached(homeSlot, nextSite)) {
+        if (curMode == wantMode
+                && homeSlot != null
+                && MobileHomePage.switchSiteInPlaceIfAttached(homeSlot, nextSite)) {
             cachedHomeSiteKey = nextSite.key != null ? nextSite.key : "";
             if (activeTab != TAB_HOME) {
                 switchTab(TAB_HOME);
             }
             return;
         }
-        switchTab(TAB_HOME);
+        cachedHomeSiteKey = null;
+        primaryPageRendered[0] = false;
+        switchTab(TAB_HOME, true);
     }
 
     FrameLayout slotForTab(int tab) {
@@ -4426,12 +4723,12 @@ final class MobileRootShell {
                 break;
             case TAB_HOME:
             default:
-                cachedHomeSiteKey = activeSite != null ? activeSite.key : "";
                 cachedHomeSectionsRev = MobileHomeSections.revision();
                 cachedHomeHistoryRev = WatchHistory.revision();
                 renderedHomeSectionsRev = cachedHomeSectionsRev;
                 renderedHistoryRev = cachedHomeHistoryRev;
                 MobileHomePage.render(this, targetSlot);
+                cachedHomeSiteKey = activeSite != null ? activeSite.key : "";
                 if (primaryIdx >= 0) primaryPageRendered[primaryIdx] = true;
                 break;
         }

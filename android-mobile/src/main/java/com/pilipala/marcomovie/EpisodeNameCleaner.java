@@ -282,6 +282,10 @@ final class EpisodeNameCleaner {
         return extractTrailingEpisodeNumber(raw, seriesTitle, true);
     }
 
+    private static final Pattern CALENDAR_DATE_TAIL_RE =
+            Pattern.compile(
+                    "(?:^|[^0-9])(?:19|20)\\d{2}[.\\-_年](?:0?[1-9]|1[0-2])[.\\-_月](?:0?[1-9]|[12]\\d|3[01])(?:日|期)?$");
+
     static int extractTrailingEpisodeNumber(
             String raw, String seriesTitle, boolean allowSingleDigitSep) {
         if (raw == null) return -1;
@@ -289,6 +293,7 @@ final class EpisodeNameCleaner {
         if (base.isEmpty() || EXTRA_EP_LABEL.matcher(base).matches()) return -1;
         String cleanSeries = seriesTitle == null ? "" : cleanSearchTitle(seriesTitle).trim();
         String stripped = stripTrailingTechTokens(base);
+        if (CALENDAR_DATE_TAIL_RE.matcher(stripped).find()) return -1;
         if (!cleanSeries.isEmpty() && stripped.equalsIgnoreCase(cleanSeries)) return -1;
         int n = matchTrailingEpisodeNumberOnClean(stripped, allowSingleDigitSep);
         if (n > 0) return n;
@@ -298,6 +303,7 @@ final class EpisodeNameCleaner {
                 EDGE_SEP.matcher(CODEC_TAIL.matcher(stripped).replaceAll("")).replaceAll("").trim();
         if (!codecTrimmed.isEmpty()
                 && !codecTrimmed.equals(stripped)
+                && !CALENDAR_DATE_TAIL_RE.matcher(codecTrimmed).find()
                 && (cleanSeries.isEmpty() || !codecTrimmed.equalsIgnoreCase(cleanSeries))) {
             Matcher pure = PURE_NUMBER.matcher(codecTrimmed);
             if (pure.matches()) {

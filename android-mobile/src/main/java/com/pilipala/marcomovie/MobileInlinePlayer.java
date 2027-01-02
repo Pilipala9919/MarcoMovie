@@ -2499,6 +2499,20 @@ final class MobileInlinePlayer {
                                                 ? siteSnap.headers
                                                 : java.util.Collections.<String, String>emptyMap());
                         Cms.mergeHeaders(headers, ep.headers);
+                        final int motionInterpMode =
+                                Prefs.clampMotionInterpolationMode(
+                                        a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0));
+                        boolean wantMpvForDash =
+                                MpvPlayer.isAvailable()
+                                        && (engPref == PlaybackController.ENGINE_MPV
+                                                || motionInterpMode > 0
+                                                || ep.media.optBoolean(
+                                                        PlaybackController
+                                                                .MEDIA_KEY_TRY_MPV_FALLBACK));
+                        if (BiliPlayback.maybeResolveEpisodeDashForMpv(
+                                ep, headers, wantMpvForDash)) {
+                            Cms.mergeHeaders(headers, ep.headers);
+                        }
                         final String effective =
                                 PlaybackController.preparePlayUrl(a, siteSnap, ep, headers);
                         PlaybackController.annotateLocalHlsMpvCompatibility(effective, ep.media);
@@ -2517,9 +2531,6 @@ final class MobileInlinePlayer {
                                 videoSnap != null ? videoSnap.remarks : "",
                                 ep.media,
                                 nativeDovi);
-                        final int motionInterpMode =
-                                Prefs.clampMotionInterpolationMode(
-                                        a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0));
                         final PlaybackController.EnginePlan effectivePlan =
                                 PlaybackController.planEngine(
                                         engPref,
@@ -2566,6 +2577,16 @@ final class MobileInlinePlayer {
                                                 && videoSnap.title != null
                                                 && !videoSnap.title.isEmpty()) {
                                             ep.media.put("_videoTitle", videoSnap.title);
+                                        }
+                                        if (videoSnap != null
+                                                && videoSnap.remarks != null
+                                                && !videoSnap.remarks.isEmpty()) {
+                                            ep.media.put("_videoRemarks", videoSnap.remarks);
+                                        }
+                                        String vKey =
+                                                VideoSkipStore.videoKeyFrom(videoSnap, rawEpisode);
+                                        if (!vKey.isEmpty()) {
+                                            ep.media.put("_videoKey", vKey);
                                         }
                                     } catch (Exception ignored) {
                                     }

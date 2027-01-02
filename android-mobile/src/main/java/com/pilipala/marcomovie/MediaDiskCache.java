@@ -60,6 +60,9 @@ public final class MediaDiskCache {
                             : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             this.cacheKey = cacheKey;
         }
+
+        volatile Meta cachedDetectedMeta;
+        volatile long cachedDetectedAtMs;
     }
 
     static final class Meta {
@@ -335,12 +338,24 @@ public final class MediaDiskCache {
         Meta meta = loadMeta(entryDir);
         Meta detectedMeta = null;
         if (meta == null) {
-            try {
-                detectedMeta = probeUpstream(session, entryDir);
-            } catch (IOException e) {
-                AppLog.w("MediaDiskCache", "Upstream media probe failed", e);
-                LocalProxy.simple(out, 502, "Upstream media probe failed");
-                return false;
+            long nowMs = System.nanoTime() / 1_000_000L;
+            Meta cachedTransient = session.cachedDetectedMeta;
+            if (cachedTransient != null
+                    && !cachedTransient.isHtmlError
+                    && Math.abs(nowMs - session.cachedDetectedAtMs) <= 30_000L) {
+                detectedMeta = cachedTransient;
+            } else {
+                try {
+                    detectedMeta = probeUpstream(session, entryDir);
+                    if (detectedMeta != null && !detectedMeta.isHtmlError) {
+                        session.cachedDetectedMeta = detectedMeta;
+                        session.cachedDetectedAtMs = nowMs;
+                    }
+                } catch (IOException e) {
+                    AppLog.w("MediaDiskCache", "Upstream media probe failed", e);
+                    LocalProxy.simple(out, 502, "Upstream media probe failed");
+                    return false;
+                }
             }
             meta = detectedMeta;
         }

@@ -940,6 +940,9 @@ public class MoviePlayer {
                                         new androidx.media3.exoplayer.trackselection
                                                         .DefaultTrackSelector.Parameters.Builder(
                                                         this.context)
+                                                .clearViewportSizeConstraints()
+                                                .clearVideoSizeConstraints()
+                                                .setForceHighestSupportedBitrate(true)
                                                 .setExceedRendererCapabilitiesIfNecessary(true)
                                                 .setExceedVideoConstraintsIfNecessary(true)
                                                 .setExceedAudioConstraintsIfNecessary(true)
@@ -1888,12 +1891,16 @@ public class MoviePlayer {
                                     new ResilientLoadErrorPolicy(
                                             options.optBoolean("live", false), startupState));
             subtitleDataSourceFactory = data;
+            boolean isLiveOpt = options.optBoolean("live", false);
             boolean forceHighest =
-                    options.optBoolean("live", false)
-                            && options.optBoolean("livePreferHighQuality", true);
+                    isLiveOpt
+                            ? options.optBoolean("livePreferHighQuality", true)
+                            : (manualVideoTrackIndex < 0);
             exo.setTrackSelectionParameters(
                     exo.getTrackSelectionParameters()
                             .buildUpon()
+                            .clearViewportSizeConstraints()
+                            .clearVideoSizeConstraints()
                             .setForceHighestSupportedBitrate(forceHighest)
                             .build());
             long startPosMs =
@@ -2837,10 +2844,20 @@ public class MoviePlayer {
                         renderedCount = vc.renderedOutputBufferCount;
                     }
                     float speedNow = exo.getPlaybackParameters().speed;
+                    long bufferedPos = Math.max(0L, exo.getBufferedPosition());
+                    boolean readaheadStarved =
+                            !isLiveStream
+                                    && dur > 0
+                                    && bufferedPos > 0L
+                                    && bufferedPos <= pos + 400L;
+                    boolean effectiveBuffering =
+                            bufferingNow
+                                    || readaheadStarved
+                                    || ChunkedProxyDataSource.ACTIVE_CHUNK_RETRIES.get() > 0;
                     int freezeAction =
                             frozenPlaybackWatchdog.onTick(
                                     playingNow,
-                                    bufferingNow,
+                                    effectiveBuffering,
                                     appForeground,
                                     isLiveStream,
                                     pos,
@@ -3609,7 +3626,12 @@ public class MoviePlayer {
                                     && index >= 0
                                     && !exo.isCurrentMediaItemLive()
                                     && selectedVideoTrackIndex() != index;
-                    if (type == C.TRACK_TYPE_VIDEO) manualVideoTrackIndex = index;
+                    if (type == C.TRACK_TYPE_VIDEO) {
+                        manualVideoTrackIndex = index;
+                        p.clearViewportSizeConstraints()
+                                .clearVideoSizeConstraints()
+                                .setForceHighestSupportedBitrate(index < 0);
+                    }
                     exo.setTrackSelectionParameters(p.build());
                     if (reloadVideo) {
                         exo.stop();
@@ -3939,6 +3961,8 @@ public class MoviePlayer {
         static final String HEADER_CHUNKED_CLIENT = "X-Movie-Chunked-Client";
         static final int MAX_CHUNK_RETRIES = 3;
         private static final long[] CHUNK_RETRY_BACKOFF_MS = {250L, 600L, 1200L};
+        static final java.util.concurrent.atomic.AtomicInteger ACTIVE_CHUNK_RETRIES =
+                new java.util.concurrent.atomic.AtomicInteger(0);
 
         static final class Factory implements androidx.media3.datasource.DataSource.Factory {
             private final androidx.media3.datasource.DataSource.Factory innerFactory;
@@ -4008,11 +4032,14 @@ public class MoviePlayer {
 
         private static void sleepRetryBackoff(int attempt) throws java.io.IOException {
             int idx = Math.max(0, Math.min(CHUNK_RETRY_BACKOFF_MS.length - 1, attempt));
+            ACTIVE_CHUNK_RETRIES.incrementAndGet();
             try {
                 Thread.sleep(CHUNK_RETRY_BACKOFF_MS[idx]);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 throw new java.io.InterruptedIOException("Interrupted during chunk retry");
+            } finally {
+                ACTIVE_CHUNK_RETRIES.decrementAndGet();
             }
         }
 

@@ -57,6 +57,118 @@ final class OfflineSeries {
         return ((long) ep.seasonNumber << 32) + ep.episodeNumber;
     }
 
+    /**
+     * Unified series key for UI merging &amp; sequential playback across all download states
+     * (running/waiting/paused/completed) and across lines of the same drama within the same source
+     * scope. Preserves {@link #id(DownloadManager.Task)} unchanged for bookmark compatibility.
+     */
+    static String mergedSeriesKey(DownloadManager.Task task) {
+        if (task == null) return "";
+        String site = clean(task.site);
+        String video = clean(task.videoId);
+        String title = clean(task.title);
+        String scope = clean(task.sourceScope);
+        boolean validVideoId =
+                !video.isEmpty() && !video.equals("0") && !video.equalsIgnoreCase("null");
+        if (!site.isEmpty() && validVideoId) {
+            if (!video.equals(title) || rank(task) != Long.MAX_VALUE) {
+                String raw = scope + "|" + site.length() + ":" + site + video.length() + ":" + video;
+                return "dls:" + WatchHistory.sha256Hex(raw).substring(0, 24);
+            }
+        }
+        if (!title.isEmpty() && rank(task) != Long.MAX_VALUE) {
+            String cleanSeries = SeasonParser.stripSeriesEditionSuffix(title).trim();
+            if (!cleanSeries.isEmpty()) {
+                String raw = scope + "|" + site + "|title:" + cleanSeries;
+                return "dlt:" + WatchHistory.sha256Hex(raw).substring(0, 24);
+            }
+        }
+        return clean(task.id).isEmpty() ? "" : "dl:" + task.id;
+    }
+
+    /**
+     * Groups all download tasks (including actively downloading, waiting, paused, failed, and
+     * completed episodes) belonging to the same series into unified episode-ordered groups.
+     */
+    static List<List<DownloadManager.Task>> unifiedSeriesGroups(List<DownloadManager.Task> tasks) {
+        if (tasks == null || tasks.isEmpty()) return Collections.emptyList();
+        Map<String, List<DownloadManager.Task>> byKey = new LinkedHashMap<>();
+        // Traverse newest-enqueued first so recently added series appear at the top.
+        for (int i = tasks.size() - 1; i >= 0; i--) {
+            DownloadManager.Task task = tasks.get(i);
+            if (task == null) continue;
+            String key = mergedSeriesKey(task);
+            if (key.isEmpty()) key = "unknown:" + i;
+            List<DownloadManager.Task> list = byKey.get(key);
+            if (list == null) {
+                list = new ArrayList<>();
+                byKey.put(key, list);
+            }
+            list.add(task);
+        }
+        List<List<DownloadManager.Task>> activeFirst = new ArrayList<>();
+        List<List<DownloadManager.Task>> doneOnly = new ArrayList<>();
+        for (List<DownloadManager.Task> list : byKey.values()) {
+            Collections.reverse(list); // restore original enqueue order before stable episode sort
+            order(list);
+            boolean hasActive = false;
+            for (DownloadManager.Task t : list) {
+                if (t.state != DownloadManager.DONE) {
+                    hasActive = true;
+                    break;
+                }
+            }
+            if (hasActive) activeFirst.add(list);
+            else doneOnly.add(list);
+        }
+        List<List<DownloadManager.Task>> out =
+                new ArrayList<>(activeFirst.size() + doneOnly.size());
+        out.addAll(activeFirst);
+        out.addAll(doneOnly);
+        return out;
+    }
+
+    /**
+     * Builds the ordered offline playback queue across all completed episodes of {@code selected}'s
+     * merged series (even across different source lines), deduplicating identical episode ranks
+     * while preserving {@code selected}.
+     */
+    static List<DownloadManager.Task> playableSeriesQueue(
+            List<DownloadManager.Task> tasks, DownloadManager.Task selected) {
+        if (tasks == null || selected == null) return Collections.emptyList();
+        String key = mergedSeriesKey(selected);
+        List<DownloadManager.Task> candidates = new ArrayList<>();
+        for (DownloadManager.Task task : tasks) {
+            if (task != null
+                    && task.state == DownloadManager.DONE
+                    && !key.isEmpty()
+                    && key.equals(mergedSeriesKey(task))
+                    && !clean(task.path).isEmpty()
+                    && new File(task.path).isFile()) {
+                candidates.add(task);
+            }
+        }
+        order(candidates);
+        if (candidates.size() < 2) return candidates;
+        List<DownloadManager.Task> deduped = new ArrayList<>(candidates.size());
+        Map<Long, Integer> seenRankIndex = new HashMap<>();
+        for (DownloadManager.Task cand : candidates) {
+            long r = rank(cand);
+            if (r == Long.MAX_VALUE) {
+                deduped.add(cand);
+                continue;
+            }
+            Integer existingIdx = seenRankIndex.get(r);
+            if (existingIdx == null) {
+                seenRankIndex.put(r, deduped.size());
+                deduped.add(cand);
+            } else if (selected.id != null && selected.id.equals(cand.id)) {
+                deduped.set(existingIdx, cand);
+            }
+        }
+        return deduped;
+    }
+
     private static void order(List<DownloadManager.Task> tasks) {
         if (tasks.size() < 2) return;
         Map<DownloadManager.Task, Long> ranks = new IdentityHashMap<>();
@@ -108,7 +220,19 @@ final class OfflineSeries {
         DownloadManager.Task result = null;
         for (DownloadManager.Task t : tasks) {
             if (t == null || t.state != DownloadManager.DONE || clean(t.path).isEmpty()) continue;
-            if (target.equals("dl:" + t.id)) return t;
+            if (target.equals("dl:" + t.id)) {
+                if (episode.isEmpty() || episode.equalsIgnoreCase(label(t))) return t;
+                continue;
+            }
+            if (target.startsWith("dls:") || target.startsWith("dlt:")) {
+                if (target.equals(mergedSeriesKey(t))
+                        && !episode.isEmpty()
+                        && episode.equalsIgnoreCase(label(t))) {
+                    if (result != null) return null;
+                    result = t;
+                }
+                continue;
+            }
             if (!target.equals(id(t))) {
                 String title = clean(t.title);
                 if (!target.startsWith("dl:")

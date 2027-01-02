@@ -54,6 +54,8 @@ final class MobilePlayerHudButtons {
     private static final List<Spec> CATALOG =
             Collections.unmodifiableList(
                     Arrays.asList(
+                            new Spec("set-intro", "记录本剧片头", "片头", "片头", true, true),
+                            new Spec("set-outro", "记录本剧片尾", "片尾", "片尾", true, true),
                             new Spec("episodes", "选集 / 频道", "选集", "频道", false, true),
                             new Spec("lines", "换源 / 线路", "换源", "换源", false, true),
                             new Spec("speed", "播放倍速", "倍速", "倍速", true, true),
@@ -111,9 +113,18 @@ final class MobilePlayerHudButtons {
         return sb.toString();
     }
 
+    private static boolean usesDefaultLegacyOrder(String legacyOrderCsv) {
+        if (legacyOrderCsv == null) return true;
+        String t = legacyOrderCsv.trim();
+        return t.isEmpty() || Prefs.DEFAULT_PLAYER_BUTTON_ORDER.equals(t);
+    }
+
     static List<String> resolveEditableButtons(String customCsv, String legacyOrderCsv) {
         String cleanCustom = sanitizePrefValue(customCsv);
         if (cleanCustom.isEmpty()) {
+            if (usesDefaultLegacyOrder(legacyOrderCsv)) {
+                return defaultEnabledKeys();
+            }
             return PlaybackControls.resolveMobileHighFrequencyOrder(legacyOrderCsv, false);
         }
         if (SENTINEL_EMPTY.equals(cleanCustom)) {
@@ -131,7 +142,11 @@ final class MobilePlayerHudButtons {
         String cleanCustom = sanitizePrefValue(customCsv);
         List<String> base;
         if (cleanCustom.isEmpty()) {
-            base = PlaybackControls.resolveMobileHighFrequencyOrder(legacyOrderCsv, live);
+            if (usesDefaultLegacyOrder(legacyOrderCsv)) {
+                base = defaultEnabledKeys();
+            } else {
+                base = PlaybackControls.resolveMobileHighFrequencyOrder(legacyOrderCsv, live);
+            }
         } else if (SENTINEL_EMPTY.equals(cleanCustom)) {
             base = Collections.emptyList();
         } else {

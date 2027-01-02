@@ -1303,12 +1303,9 @@ final class MobileFloatingMiniPlayer {
         a.inlineReturnBlurayLeaseId = blurayLeaseId;
         try {
             a.applyMobileSystemBars(false);
-            float density =
-                    a.getResources() != null && a.getResources().getDisplayMetrics() != null
-                            ? Math.max(1f, a.getResources().getDisplayMetrics().density)
-                            : 2.5f;
-            float smallestDp = Math.min(a.windowWidth(), a.windowHeight()) / density;
-            if (smallestDp < 600f && a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+            if (a.shouldLockPortraitOnPlayerExit()
+                    && a.usableWidth > a.usableHeight
+                    && a.usableHeight > 0) {
                 a.setRequestedOrientation(
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 int tmp = a.usableWidth;
@@ -1322,6 +1319,9 @@ final class MobileFloatingMiniPlayer {
                             }
                         },
                         450L);
+            } else {
+                a.setRequestedOrientation(
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
             }
             boolean alreadyOnTargetDetail =
                     a.current != null

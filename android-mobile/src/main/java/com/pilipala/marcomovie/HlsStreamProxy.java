@@ -793,6 +793,9 @@ public final class HlsStreamProxy {
                 dominantKeyDuration >= totalDuration * 0.60
                         && !dominantKey.isEmpty()
                         && !"NONE".equals(dominantKey);
+        String dominantHost = extractHostFromPrefix(dominantPrefix);
+        String dominantDirNorm = normalizeDirectorySignature(dominantPrefix);
+        String dominantStemFamily = normalizeStemFamily(dominantStem);
 
         List<SegmentBlock> kept = new ArrayList<>();
         double removedDuration = 0.0;
@@ -804,10 +807,18 @@ public final class HlsStreamProxy {
                     b.segmentCount > 0 && b.segmentCount <= 20 && b.durationSec <= 60.0;
             boolean compactAdWindow =
                     b.segmentCount > 0 && b.segmentCount <= 16 && b.durationSec <= 45.0;
+            String blockHost = extractHostFromPrefix(b.hostPathPrefix);
+            boolean foreignHost =
+                    !dominantHost.isEmpty()
+                            && !blockHost.isEmpty()
+                            && !dominantHost.equals(blockHost);
             boolean foreignPrefix =
                     hasClearDominantPrefix
                             && !b.hostPathPrefix.isEmpty()
-                            && !dominantPrefix.equals(b.hostPathPrefix);
+                            && !dominantPrefix.equals(b.hostPathPrefix)
+                            && (foreignHost
+                                    || !dominantDirNorm.equals(
+                                            normalizeDirectorySignature(b.hostPathPrefix)));
             boolean flankedByDominant =
                     i > 0
                             && i < blocks.size() - 1
@@ -821,21 +832,27 @@ public final class HlsStreamProxy {
                             && !dominantKey.equals(keySignature(b.entryKeyLine));
             boolean stemDivergenceAd =
                     isLongVodFeature
-                            && compactAdWindow
+                            && b.segmentCount <= 8
+                            && b.durationSec <= 25.0
                             && flankedByDominant
                             && dominantStemDuration >= totalDuration * 0.65
                             && !dominantStem.isEmpty()
                             && !b.stemSignature.isEmpty()
                             && !dominantStem.equals(b.stemSignature)
+                            && !dominantStemFamily.equals(normalizeStemFamily(b.stemSignature))
                             && dominantStem.equals(blocks.get(i - 1).stemSignature)
                             && dominantStem.equals(blocks.get(i + 1).stemSignature);
             boolean preRollForeignAd =
                     i == 0 && isLongVodFeature && compactAdWindow && foreignPrefix;
+            boolean midRollForeignAd =
+                    i > 0
+                            && foreignPrefix
+                            && (foreignHost || (flankedByDominant && compactAdWindow));
             boolean likelyAd =
                     shortBlock
                             && (b.adUrlHint
                                     || b.explicitAdMarker
-                                    || (i > 0 && foreignPrefix)
+                                    || midRollForeignAd
                                     || preRollForeignAd
                                     || encryptionFlipAd
                                     || stemDivergenceAd);
@@ -1005,6 +1022,28 @@ public final class HlsStreamProxy {
         } catch (Exception ignored) {
             return "";
         }
+    }
+
+    private static String extractHostFromPrefix(String hostPathPrefix) {
+        if (hostPathPrefix == null || hostPathPrefix.isEmpty()) return "";
+        int slash = hostPathPrefix.indexOf('/');
+        return slash > 0 ? hostPathPrefix.substring(0, slash) : hostPathPrefix;
+    }
+
+    private static final Pattern DIR_NUM_TOKEN_RE =
+            Pattern.compile("(?<=^|/|[a-zA-Z_-])\\d+(?=/|$)");
+    private static final Pattern DIGITS_RE = Pattern.compile("\\d+");
+
+    private static String normalizeDirectorySignature(String hostPathPrefix) {
+        if (hostPathPrefix == null || hostPathPrefix.isEmpty()) return "";
+        return DIR_NUM_TOKEN_RE.matcher(hostPathPrefix).replaceAll("#");
+    }
+
+    private static String normalizeStemFamily(String stemSig) {
+        if (stemSig == null || stemSig.isEmpty() || stemSig.startsWith("hex:")) {
+            return stemSig == null ? "" : stemSig;
+        }
+        return DIGITS_RE.matcher(stemSig).replaceAll("#");
     }
 
     static boolean handle(

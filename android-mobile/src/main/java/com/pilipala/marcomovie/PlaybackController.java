@@ -2806,6 +2806,23 @@ final class PlaybackController {
                                         s != null ? s.headers : java.util.Collections.emptyMap());
                         Cms.mergeHeaders(mediaHeaders, ep.headers);
                         int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+                        final int motionInterpMode =
+                                a.isTvDevice()
+                                        ? 0
+                                        : Prefs.clampMotionInterpolationMode(
+                                                a.mobilePrefs()
+                                                        .getInt(
+                                                                Prefs.MOTION_INTERPOLATION_MODE,
+                                                                0));
+                        boolean wantMpvForDash =
+                                MpvPlayer.isAvailable()
+                                        && (engPref == ENGINE_MPV
+                                                || motionInterpMode > 0
+                                                || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK));
+                        if (BiliPlayback.maybeResolveEpisodeDashForMpv(
+                                ep, mediaHeaders, wantMpvForDash)) {
+                            Cms.mergeHeaders(mediaHeaders, ep.headers);
+                        }
                         final String playUrl = preparePlayUrl(a, s, ep, mediaHeaders);
                         annotateLocalHlsMpvCompatibility(playUrl, ep.media);
                         annotateDashMpvCompatibility(ep.url, playUrl, ep.media);
@@ -2821,14 +2838,6 @@ final class PlaybackController {
                                 v != null ? v.remarks : "",
                                 ep.media,
                                 nativeDovi);
-                        final int motionInterpMode =
-                                a.isTvDevice()
-                                        ? 0
-                                        : Prefs.clampMotionInterpolationMode(
-                                                a.mobilePrefs()
-                                                        .getInt(
-                                                                Prefs.MOTION_INTERPOLATION_MODE,
-                                                                0));
                         final EnginePlan plan =
                                 planEngine(
                                         engPref,
@@ -3017,6 +3026,19 @@ final class PlaybackController {
     private static final java.util.WeakHashMap<MainActivity, Boolean> PRE_FULLSCREEN_PORTRAIT =
             new java.util.WeakHashMap<>();
 
+    static boolean isPreFullscreenPortrait(MainActivity a) {
+        return readPreFullscreenPortrait(a);
+    }
+
+    private static boolean shouldLockPortraitSafe(MainActivity a) {
+        if (a == null) return false;
+        try {
+            return a.shouldLockPortraitOnPlayerExit();
+        } catch (Throwable ignored) {
+            return readPreFullscreenPortrait(a) && resolveSmallestWidthDp(a) < 600f;
+        }
+    }
+
     private static boolean readPreFullscreenPortrait(MainActivity a) {
         if (a == null) return true;
         Boolean cached = PRE_FULLSCREEN_PORTRAIT.get(a);
@@ -3060,7 +3082,7 @@ final class PlaybackController {
             a.applyMobileSystemBars(false);
             a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
             if (shouldSwapToPortraitOnLeave(
-                    readPreFullscreenPortrait(a),
+                    shouldLockPortraitSafe(a),
                     a.usableWidth,
                     a.usableHeight,
                     resolveSmallestWidthDp(a))) {
@@ -3272,7 +3294,7 @@ final class PlaybackController {
         releasePlayer(a);
 
         a.applyMobileSystemBars(false);
-        boolean restorePortraitPhone = resolveSmallestWidthDp(a) < 600f;
+        boolean restorePortraitPhone = shouldLockPortraitSafe(a);
         a.setRequestedOrientation(
                 restorePortraitPhone
                         ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -3306,7 +3328,7 @@ final class PlaybackController {
                 a.applyMobileSystemBars(false);
                 a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
                 if (shouldSwapToPortraitOnLeave(
-                        readPreFullscreenPortrait(a),
+                        shouldLockPortraitSafe(a),
                         a.usableWidth,
                         a.usableHeight,
                         resolveSmallestWidthDp(a))) {
@@ -3339,7 +3361,7 @@ final class PlaybackController {
             a.applyMobileSystemBars(false);
             a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
             if (shouldSwapToPortraitOnLeave(
-                    readPreFullscreenPortrait(a),
+                    shouldLockPortraitSafe(a),
                     a.usableWidth,
                     a.usableHeight,
                     resolveSmallestWidthDp(a))) {
@@ -3709,7 +3731,7 @@ final class PlaybackController {
             a.applyMobileSystemBars(false);
             a.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
             if (shouldSwapToPortraitOnLeave(
-                    readPreFullscreenPortrait(a),
+                    shouldLockPortraitSafe(a),
                     a.usableWidth,
                     a.usableHeight,
                     resolveSmallestWidthDp(a))) {
@@ -4181,6 +4203,23 @@ final class PlaybackController {
         int initialMotionInterp =
                 Prefs.clampMotionInterpolationMode(
                         a.mobilePrefs().getInt(Prefs.MOTION_INTERPOLATION_MODE, 0));
+        if (MpvPlayer.isAvailable()
+                && (initialEngPref == ENGINE_MPV
+                        || initialMotionInterp > 0
+                        || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK))) {
+            String inlineDashXml = BiliPlayback.decodeInlineDashMpdXml(ep.url);
+            if (!inlineDashXml.isEmpty()) {
+                Map<String, String> preHeaders =
+                        Cms.inheritedHeaders(s != null ? s.api : "", ep.url, s != null ? s.headers : null);
+                Cms.mergeHeaders(preHeaders, ep.headers);
+                String resolvedDashUrl =
+                        BiliPlayback.resolveDashMpdXmlForMpv(inlineDashXml, ep.media, preHeaders);
+                if (!resolvedDashUrl.isEmpty()) {
+                    ep.url = resolvedDashUrl;
+                    Cms.mergeHeaders(ep.headers, preHeaders);
+                }
+            }
+        }
         boolean mpvPlanned =
                 isMpvPlannedForVideoOutput(
                         initialEngPref,
@@ -4655,6 +4694,25 @@ final class PlaybackController {
                                             Cms.inheritedHeaders(s.api, ep.url, s.headers);
                                     Cms.mergeHeaders(mediaHeaders, ep.headers);
                                     int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
+                                    final int motionInterpMode =
+                                            a.isTvDevice()
+                                                    ? 0
+                                                    : Prefs.clampMotionInterpolationMode(
+                                                            a.mobilePrefs()
+                                                                    .getInt(
+                                                                            Prefs
+                                                                                    .MOTION_INTERPOLATION_MODE,
+                                                                            0));
+                                    boolean wantMpvForDash =
+                                            MpvPlayer.isAvailable()
+                                                    && (engPref == ENGINE_MPV
+                                                            || motionInterpMode > 0
+                                                            || ep.media.optBoolean(
+                                                                    MEDIA_KEY_TRY_MPV_FALLBACK));
+                                    if (BiliPlayback.maybeResolveEpisodeDashForMpv(
+                                            ep, mediaHeaders, wantMpvForDash)) {
+                                        Cms.mergeHeaders(mediaHeaders, ep.headers);
+                                    }
                                     final String playUrl = preparePlayUrl(a, s, ep, mediaHeaders);
                                     annotateLocalHlsMpvCompatibility(playUrl, ep.media);
                                     annotateDashMpvCompatibility(ep.url, playUrl, ep.media);
@@ -4670,15 +4728,6 @@ final class PlaybackController {
                                             v != null ? v.remarks : "",
                                             ep.media,
                                             nativeDovi);
-                                    final int motionInterpMode =
-                                            a.isTvDevice()
-                                                    ? 0
-                                                    : Prefs.clampMotionInterpolationMode(
-                                                            a.mobilePrefs()
-                                                                    .getInt(
-                                                                            Prefs
-                                                                                    .MOTION_INTERPOLATION_MODE,
-                                                                            0));
                                     final EnginePlan plan =
                                             planEngine(
                                                     engPref,
@@ -4722,6 +4771,17 @@ final class PlaybackController {
                                                             && v.title != null
                                                             && !v.title.isEmpty()) {
                                                         ep.media.put("_videoTitle", v.title);
+                                                    }
+                                                    if (v != null
+                                                            && v.remarks != null
+                                                            && !v.remarks.isEmpty()) {
+                                                        ep.media.put("_videoRemarks", v.remarks);
+                                                    }
+                                                    String vKey =
+                                                            VideoSkipStore.videoKeyFrom(
+                                                                    v, a.activeEpisode);
+                                                    if (!vKey.isEmpty()) {
+                                                        ep.media.put("_videoKey", vKey);
                                                     }
                                                 } catch (Exception ignored) {
                                                 }
@@ -5048,6 +5108,15 @@ final class PlaybackController {
                     boolean hdrSurface = hdr && surface.usesSurfaceView() && mp.outputsHdrSurface();
                     surface.setHdrContent(hdr);
                     VideoOutput.setWindowHdrMode(a, hdrSurface);
+                    if (!hdrSurface && !a.isTvDevice()) {
+                        boolean sdrToHdr =
+                                !hdr && a.mobilePrefs().getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+                        VideoOutput.setWindowWideColorGamutMode(a, sdrToHdr);
+                        if (!(mp instanceof MpvPlayer) && surface.supportsPicture()) {
+                            PlaybackEffects.picture(
+                                    surface, a.prefs.getInt(Prefs.PICTURE_EFFECT, 0), sdrToHdr);
+                        }
+                    }
                     if (a.playerChrome != null) {
                         a.playerChrome.setHdrSurfaceActive(hdrSurface);
                         a.playerChrome.setLoading(false);
@@ -5065,7 +5134,7 @@ final class PlaybackController {
                     if (!"live".equals(s.key)
                             && a.foreground
                             && !ep.media.optBoolean("_dvColorWarned")) {
-                        String dvEpName =
+                        String rawEpOnly =
                                 ep.media.optString("_episodeName", ep.name != null ? ep.name : "");
                         String dvLineName =
                                 ep.media.optString(
@@ -5073,13 +5142,51 @@ final class PlaybackController {
                                         a.activeLine != null && a.activeLine.name != null
                                                 ? a.activeLine.name
                                                 : "");
-                        if (MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk(
-                                dvEpName, dvLineName, mp.activeVideoMimeType())) {
+                        boolean explicitSdrLine =
+                                MpvPlayer.lineExplicitlyIndicatesStandardSdr(
+                                        rawEpOnly + " " + dvLineName);
+                        String dvEpName =
+                                explicitSdrLine
+                                        ? rawEpOnly.trim()
+                                        : (rawEpOnly
+                                                        + " "
+                                                        + (v != null && v.title != null
+                                                                ? v.title
+                                                                : "")
+                                                        + " "
+                                                        + (v != null && v.remarks != null
+                                                                ? v.remarks
+                                                                : ""))
+                                                .trim();
+                        if (!explicitSdrLine
+                                && MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk(
+                                        dvEpName, dvLineName, mp.activeVideoMimeType())) {
                             try {
                                 ep.media.put("_dvColorWarned", true);
                             } catch (Exception ignored) {
                             }
-                            a.toast("纯杜比视界片源经转码易偏色，建议选 HDR10 / SDR / DV+HDR 片源");
+                            boolean autoFixOn =
+                                    !a.isTvDevice()
+                                            && a.mobilePrefs()
+                                                    .getBoolean(
+                                                            Prefs.DOLBY_TRANSCODE_COLOR_FIX, true);
+                            if (autoFixOn && mp instanceof MpvPlayer) {
+                                a.toast("检测到杜比视界云转码流，已自动启用 IPT 色彩修复");
+                            } else if (autoFixOn
+                                    && MpvPlayer.isAvailable()
+                                    && !ep.media.optBoolean("_mpvFallback")
+                                    && !ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)) {
+                                try {
+                                    ep.media.put(MEDIA_KEY_TRY_MPV_FALLBACK, true);
+                                } catch (Exception ignored) {
+                                }
+                                int resumeNow = Math.max(0, mp.getCurrentPosition());
+                                a.toast("检测到杜比视界云转码偏色，正在切换 MPV 修复色彩…");
+                                swapFullscreenPlayerInPlace(a, s, v, ep, resumeNow, false);
+                                return;
+                            } else {
+                                a.toast("纯杜比视界片源经转码易偏色，可在「更多工具 → 画面与音轨」开启杜比偏色修复");
+                            }
                         }
                     }
                     savePlaybackHistoryOnPrepared(a);
@@ -6183,6 +6290,15 @@ final class PlaybackController {
             }
         }
         String mime = qObj.optString("mimeType", "").trim();
+        if (ep.media != null) {
+            JSONObject qExtra = qObj.optJSONObject("extra");
+            if (qExtra != null) {
+                try {
+                    ep.media.put("extra", new JSONObject(qExtra.toString()));
+                } catch (Exception ignored) {
+                }
+            }
+        }
         JSONObject drm = qObj.optJSONObject("drm");
         try {
             if (ep.media != null) {

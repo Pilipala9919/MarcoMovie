@@ -885,6 +885,7 @@ final class MobileTheme {
                 if (!b.isEmpty()) {
                     outline.setRoundRect(
                             b, Math.min(radiusPx, Math.min(b.width(), b.height()) * 0.5f));
+                    outline.setAlpha(isDark ? 0.22f : 0.30f);
                 }
             }
         }

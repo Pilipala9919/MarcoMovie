@@ -481,6 +481,86 @@ final class MobileCastAvatarService {
         return false;
     }
 
+    private static final Pattern UNPAREN_INLINE_ROLE_RE =
+            Pattern.compile(
+                    "\\s+(?:饰演|饰|扮演|配音)(?:[:：\\s]+)([^,，/、;；\\(（\\[【]{1,16})$");
+    private static final Pattern TRAILING_LATIN_AFTER_CJK_RE =
+            Pattern.compile("^([\\u4e00-\\u9fff·•]{2,12})\\s+[A-Za-z][A-Za-z.\\s'-]{1,28}$");
+
+    static String normalizeActorDisplayName(String rawToken, String[] roleOut) {
+        if (rawToken == null) return "";
+        String t =
+                rawToken.replace('\u3000', ' ')
+                        .replaceAll("[\\u200B-\\u200F\\uFEFF]", "")
+                        .trim();
+        if (t.isEmpty()) return "";
+        Matcher rm = PAREN_ROLE_RE.matcher(t);
+        if (rm.find()) {
+            String inner = rm.group(1) == null ? "" : rm.group(1).trim();
+            if (roleOut != null
+                    && roleOut.length > 0
+                    && (roleOut[0] == null || roleOut[0].isEmpty())
+                    && (inner.startsWith("饰")
+                            || inner.startsWith("饰演")
+                            || inner.startsWith("扮演")
+                            || inner.startsWith("主演")
+                            || inner.startsWith("导演")
+                            || inner.startsWith("配音"))) {
+                roleOut[0] = sanitizeChineseWorkRole(inner, false);
+            }
+        }
+        String cleanName = PAREN_ROLE_RE.matcher(t).replaceAll("").trim();
+        Matcher um = UNPAREN_INLINE_ROLE_RE.matcher(cleanName);
+        if (um.find()) {
+            String rText = um.group(1) == null ? "" : um.group(1).trim();
+            if (roleOut != null
+                    && roleOut.length > 0
+                    && (roleOut[0] == null || roleOut[0].isEmpty())
+                    && !rText.isEmpty()) {
+                roleOut[0] = sanitizeChineseWorkRole("饰 " + rText, false);
+            }
+            cleanName = cleanName.substring(0, um.start()).trim();
+        }
+        Matcher lm = TRAILING_LATIN_AFTER_CJK_RE.matcher(cleanName);
+        if (lm.matches()) {
+            cleanName = lm.group(1).trim();
+        }
+        cleanName =
+                cleanName
+                        .replace('•', '·')
+                        .replaceAll("\\s*·\\s*", "·")
+                        .replaceAll("\\s{2,}", " ")
+                        .trim();
+        return cleanName;
+    }
+
+    static String canonicalActorKey(String rawName) {
+        String clean = normalizeActorDisplayName(rawName, null);
+        if (clean.isEmpty()) return "";
+        if (containsCjk(clean)) {
+            return clean.replace(" ", "").replace("·", "");
+        }
+        return clean.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+    }
+
+    private static String mergeCastRoles(String existingRole, String incomingRole) {
+        String a = existingRole == null ? "" : existingRole.trim();
+        String b = incomingRole == null ? "" : incomingRole.trim();
+        if (a.isEmpty() || "主演".equals(a) || "演员".equals(a)) {
+            return b.isEmpty() ? a : b;
+        }
+        if (b.isEmpty() || "主演".equals(b) || "演员".equals(b) || a.equals(b)) {
+            return a;
+        }
+        if ("导演".equals(a) && b.startsWith("饰 ") && !a.contains("饰 ")) {
+            return "导演 / " + b;
+        }
+        if ("导演".equals(b) && a.startsWith("饰 ") && !a.contains("导演")) {
+            return "导演 / " + a;
+        }
+        return a;
+    }
+
     static List<CastMember> parseRawActors(String raw, String defaultRole) {
         if (raw == null || raw.trim().isEmpty()) return Collections.emptyList();
         String sanitized = sanitizeRawCastMarkup(raw);
@@ -493,19 +573,9 @@ final class MobileCastAvatarService {
             if (token == null) continue;
             String t = token.trim();
             if (t.isEmpty()) continue;
-            String extractedRole = "";
-            Matcher rm = PAREN_ROLE_RE.matcher(t);
-            if (rm.find()) {
-                String inner = rm.group(1) == null ? "" : rm.group(1).trim();
-                if (inner.startsWith("饰")
-                        || inner.startsWith("饰演")
-                        || inner.startsWith("主演")
-                        || inner.startsWith("导演")
-                        || inner.startsWith("配音")) {
-                    extractedRole = sanitizeChineseWorkRole(inner, false);
-                }
-            }
-            String cleanName = PAREN_ROLE_RE.matcher(t).replaceAll("").trim();
+            String[] roleHolder = new String[] {""};
+            String cleanName = normalizeActorDisplayName(t, roleHolder);
+            String extractedRole = roleHolder[0];
             if (cleanName.isEmpty()
                     || cleanName.length() > 28
                     || containsMalformedCastChars(cleanName)
@@ -517,7 +587,8 @@ final class MobileCastAvatarService {
                     || "N/A".equalsIgnoreCase(cleanName)) {
                 continue;
             }
-            if (seen.add(cleanName)) {
+            String key = canonicalActorKey(cleanName);
+            if (!key.isEmpty() && seen.add(key)) {
                 out.add(
                         new CastMember(
                                 cleanName,
@@ -525,7 +596,7 @@ final class MobileCastAvatarService {
                                 "",
                                 "",
                                 0));
-                if (out.size() >= 16) break;
+                if (out.size() >= 20) break;
             }
         }
         return out;
@@ -534,37 +605,57 @@ final class MobileCastAvatarService {
     static List<CastMember> buildCombinedSeedCast(
             String rawDirector, String rawActors, List<TmdbService.CastCredit> tmdbCredits) {
         List<CastMember> out = new ArrayList<>();
-        Map<String, Integer> indexByName = new HashMap<>();
+        Map<String, Integer> indexByKey = new HashMap<>();
         for (CastMember d : parseRawActors(rawDirector, "导演")) {
-            if (!indexByName.containsKey(d.name)) {
-                indexByName.put(d.name, out.size());
+            String key = canonicalActorKey(d.name);
+            if (!key.isEmpty() && !indexByKey.containsKey(key)) {
+                indexByKey.put(key, out.size());
                 out.add(d);
             }
         }
         for (CastMember a : parseRawActors(rawActors, "主演")) {
-            if (!indexByName.containsKey(a.name)) {
-                indexByName.put(a.name, out.size());
+            String key = canonicalActorKey(a.name);
+            if (key.isEmpty()) continue;
+            Integer existingIdx = indexByKey.get(key);
+            if (existingIdx != null) {
+                CastMember prev = out.get(existingIdx);
+                out.set(
+                        existingIdx,
+                        prev.withResolved(
+                                mergeCastRoles(prev.role, a.role),
+                                prev.avatarUrl,
+                                prev.doubanCelebrityId,
+                                prev.tmdbPersonId));
+            } else {
+                indexByKey.put(key, out.size());
                 out.add(a);
-                if (out.size() >= 16) break;
+                if (out.size() >= 20) break;
             }
         }
         if (tmdbCredits != null) {
             for (TmdbService.CastCredit tc : tmdbCredits) {
                 if (tc == null || tc.name.isEmpty()) continue;
+                String cleanTcName = normalizeActorDisplayName(tc.name, null);
+                String key = canonicalActorKey(cleanTcName);
+                if (key.isEmpty()) continue;
                 String normUrl = normalizePortraitUrl(tc.profileUrl);
                 String cleanRole =
                         "导演".equals(tc.role) ? "导演" : sanitizeChineseWorkRole(tc.role, false);
-                Integer existingIdx = indexByName.get(tc.name);
+                Integer existingIdx = indexByKey.get(key);
                 if (existingIdx != null) {
                     CastMember prev = out.get(existingIdx);
-                    String nextRole =
-                            ("主演".equals(prev.role) && !cleanRole.isEmpty())
-                                    ? cleanRole
-                                    : prev.role;
-                    out.set(existingIdx, prev.withResolved(nextRole, normUrl, "", tc.personId));
-                } else if (out.size() < 16) {
-                    indexByName.put(tc.name, out.size());
-                    out.add(new CastMember(tc.name, cleanRole, normUrl, "", tc.personId));
+                    String nextRole = mergeCastRoles(prev.role, cleanRole);
+                    String nextAvatar = !normUrl.isEmpty() ? normUrl : prev.avatarUrl;
+                    out.set(existingIdx, prev.withResolved(nextRole, nextAvatar, "", tc.personId));
+                } else if (out.size() < 20) {
+                    indexByKey.put(key, out.size());
+                    out.add(
+                            new CastMember(
+                                    cleanTcName.isEmpty() ? tc.name : cleanTcName,
+                                    cleanRole,
+                                    normUrl,
+                                    "",
+                                    tc.personId));
                 }
             }
         }
@@ -796,8 +887,13 @@ final class MobileCastAvatarService {
     private static void appendDoubanCreditObject(
             JSONObject raw, String defaultRole, Set<String> seen, List<CastMember> out) {
         if (raw == null) return;
-        String name = raw.optString("name", "").trim();
-        if (name.isEmpty() || !seen.add(name)) return;
+        String rawName = raw.optString("name", "").trim();
+        String name = normalizeActorDisplayName(rawName, null);
+        String key = canonicalActorKey(name);
+        if (name.isEmpty() || key.isEmpty()) return;
+        if (!seen.add(key)) {
+            return;
+        }
 
         String rawRole = raw.optString("character", "").trim();
         if (rawRole.isEmpty()) {
@@ -1236,10 +1332,20 @@ final class MobileCastAvatarService {
             cb.onCastResolved(Collections.<CastMember>emptyList());
             return;
         }
+        final int tmdbCount = tmdbCredits == null ? 0 : tmdbCredits.size();
         final String cacheKey =
-                "cast:" + cleanDbId + "|" + cleanTitle + "|" + cleanYear + "|" + seed.size();
+                "cast:"
+                        + cleanDbId
+                        + "|"
+                        + cleanTitle
+                        + "|"
+                        + cleanYear
+                        + "|"
+                        + seed.size()
+                        + "|"
+                        + tmdbCount;
         List<CastMember> hit = CAST_CACHE.get(cacheKey);
-        if (hit != null && hasAnyAvatar(hit)) {
+        if (hit != null && hasCompleteOrMajorityAvatars(hit)) {
             cb.onCastResolved(hit);
             return;
         }
@@ -1299,54 +1405,150 @@ final class MobileCastAvatarService {
         }
 
         List<CastMember> merged = new ArrayList<>();
-        Map<String, Integer> byName = new HashMap<>();
+        Map<String, Integer> byKey = new HashMap<>();
         for (CastMember dm : doubanCast) {
-            if (dm.name.isEmpty() || byName.containsKey(dm.name)) continue;
-            byName.put(dm.name, merged.size());
+            String key = canonicalActorKey(dm.name);
+            if (dm.name.isEmpty() || key.isEmpty()) continue;
+            Integer existingIdx = byKey.get(key);
+            if (existingIdx != null) {
+                CastMember prev = merged.get(existingIdx);
+                merged.set(
+                        existingIdx,
+                        prev.withResolved(
+                                mergeCastRoles(prev.role, dm.role),
+                                !prev.avatarUrl.isEmpty() ? prev.avatarUrl : dm.avatarUrl,
+                                !prev.doubanCelebrityId.isEmpty()
+                                        ? prev.doubanCelebrityId
+                                        : dm.doubanCelebrityId,
+                                prev.tmdbPersonId));
+                continue;
+            }
+            byKey.put(key, merged.size());
             merged.add(dm);
             if (!dm.avatarUrl.isEmpty() || !dm.doubanCelebrityId.isEmpty()) {
+                ACTOR_PORTRAIT_CACHE.put(key, dm);
                 ACTOR_PORTRAIT_CACHE.put(dm.name, dm);
             }
         }
         for (CastMember sm : seed) {
-            if (sm.name.isEmpty()) continue;
-            Integer idx = byName.get(sm.name);
+            String key = canonicalActorKey(sm.name);
+            if (sm.name.isEmpty() || key.isEmpty()) continue;
+            Integer idx = byKey.get(key);
             if (idx != null) {
                 CastMember cur = merged.get(idx);
                 merged.set(
                         idx,
                         cur.withResolved(
-                                cur.role, cur.avatarUrl, cur.doubanCelebrityId, sm.tmdbPersonId));
-            } else if (merged.size() < 16) {
-                byName.put(sm.name, merged.size());
+                                mergeCastRoles(cur.role, sm.role),
+                                !cur.avatarUrl.isEmpty() ? cur.avatarUrl : sm.avatarUrl,
+                                !cur.doubanCelebrityId.isEmpty()
+                                        ? cur.doubanCelebrityId
+                                        : sm.doubanCelebrityId,
+                                cur.tmdbPersonId > 0 ? cur.tmdbPersonId : sm.tmdbPersonId));
+            } else if (merged.size() < 20) {
+                byKey.put(key, merged.size());
                 merged.add(sm);
             }
         }
+        if (tmdbCredits != null) {
+            for (TmdbService.CastCredit tc : tmdbCredits) {
+                if (tc == null || tc.name.isEmpty()) continue;
+                String cleanTcName = normalizeActorDisplayName(tc.name, null);
+                String key = canonicalActorKey(cleanTcName);
+                if (key.isEmpty()) continue;
+                String normUrl = normalizePortraitUrl(tc.profileUrl);
+                String cleanRole =
+                        "导演".equals(tc.role) ? "导演" : sanitizeChineseWorkRole(tc.role, false);
+                Integer idx = byKey.get(key);
+                if (idx != null) {
+                    CastMember cur = merged.get(idx);
+                    merged.set(
+                            idx,
+                            cur.withResolved(
+                                    mergeCastRoles(cur.role, cleanRole),
+                                    !cur.avatarUrl.isEmpty() ? cur.avatarUrl : normUrl,
+                                    cur.doubanCelebrityId,
+                                    cur.tmdbPersonId > 0 ? cur.tmdbPersonId : tc.personId));
+                } else if (merged.size() < 20) {
+                    byKey.put(key, merged.size());
+                    merged.add(
+                            new CastMember(
+                                    cleanTcName.isEmpty() ? tc.name : cleanTcName,
+                                    cleanRole,
+                                    normUrl,
+                                    "",
+                                    tc.personId));
+                }
+            }
+        }
 
-        // Fill missing portraits for up to first 8 cast members
-        int lookupBudget = Math.min(8, merged.size());
+        // Fill missing portraits across ALL displayed cast members in parallel (removing the old
+        // 8-actor cliff that turned cast members 8+ into surname-only ovals).
+        int lookupBudget = Math.min(20, merged.size());
+        Map<Integer, java.util.concurrent.Future<CastMember>> pendingLookups =
+                new LinkedHashMap<>();
         for (int i = 0; i < lookupBudget; i++) {
-            CastMember m = merged.get(i);
+            final CastMember m = merged.get(i);
             if (!m.avatarUrl.isEmpty()) continue;
-            CastMember cached = ACTOR_PORTRAIT_CACHE.get(m.name);
+            final String key = canonicalActorKey(m.name);
+            CastMember cached = ACTOR_PORTRAIT_CACHE.get(key);
+            if (cached == null) cached = ACTOR_PORTRAIT_CACHE.get(m.name);
             if (cached != null && !cached.avatarUrl.isEmpty()) {
                 merged.set(
                         i,
                         m.withResolved(
                                 m.role,
                                 cached.avatarUrl,
-                                cached.doubanCelebrityId,
-                                cached.tmdbPersonId));
+                                !m.doubanCelebrityId.isEmpty()
+                                        ? m.doubanCelebrityId
+                                        : cached.doubanCelebrityId,
+                                m.tmdbPersonId > 0 ? m.tmdbPersonId : cached.tmdbPersonId));
                 continue;
             }
-            CastMember found = resolveSingleActorPortrait(a, m);
-            if (found != null
-                    && (!found.avatarUrl.isEmpty() || !found.doubanCelebrityId.isEmpty())) {
-                ACTOR_PORTRAIT_CACHE.put(m.name, found);
-                merged.set(i, found);
+            try {
+                pendingLookups.put(
+                        i,
+                        ACTOR_PROFILE_POOL.submit(() -> resolveSingleActorPortrait(a, m)));
+            } catch (Throwable ignored) {
+                CastMember syncFound = resolveSingleActorPortrait(a, m);
+                if (syncFound != null
+                        && (!syncFound.avatarUrl.isEmpty()
+                                || !syncFound.doubanCelebrityId.isEmpty())) {
+                    ACTOR_PORTRAIT_CACHE.put(key, syncFound);
+                    ACTOR_PORTRAIT_CACHE.put(m.name, syncFound);
+                    merged.set(i, syncFound);
+                }
+            }
+        }
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5500L);
+        for (Map.Entry<Integer, java.util.concurrent.Future<CastMember>> e :
+                pendingLookups.entrySet()) {
+            int idx = e.getKey();
+            CastMember orig = merged.get(idx);
+            long remNs = Math.max(50_000_000L, deadlineNs - System.nanoTime());
+            try {
+                CastMember found = e.getValue().get(remNs, TimeUnit.NANOSECONDS);
+                if (found != null
+                        && (!found.avatarUrl.isEmpty() || !found.doubanCelebrityId.isEmpty())) {
+                    String key = canonicalActorKey(orig.name);
+                    ACTOR_PORTRAIT_CACHE.put(key, found);
+                    ACTOR_PORTRAIT_CACHE.put(orig.name, found);
+                    merged.set(idx, found);
+                }
+            } catch (Throwable ignored) {
+                e.getValue().cancel(false);
             }
         }
         return merged;
+    }
+
+    private static boolean hasCompleteOrMajorityAvatars(List<CastMember> list) {
+        if (list == null || list.isEmpty()) return false;
+        int withAvatar = 0;
+        for (CastMember m : list) {
+            if (m != null && !m.avatarUrl.isEmpty()) withAvatar++;
+        }
+        return withAvatar > 0 && (withAvatar == list.size() || withAvatar * 4 >= list.size() * 3);
     }
 
     private static CastMember resolveSingleActorPortrait(MainActivity a, CastMember seed) {

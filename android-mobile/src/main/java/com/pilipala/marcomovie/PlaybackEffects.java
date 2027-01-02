@@ -66,43 +66,47 @@ final class PlaybackEffects implements java.io.Closeable {
     }
 
     static void picture(View view, int preset) {
+        picture(view, preset, false);
+    }
+
+    static void picture(View view, int preset, boolean sdrToHdr) {
         if (view instanceof VideoOutput) {
-            ((VideoOutput) view).picture(preset);
+            ((VideoOutput) view).picture(preset, sdrToHdr);
             return;
         }
-        if (preset == 0) {
+        if (preset == 0 && !sdrToHdr) {
             UiCompat.setLayerPaint(view, null);
             return;
         }
         ColorMatrix color = new ColorMatrix();
-        color.setSaturation(preset == 1 ? 1.08f : preset == 2 ? 1.16f : .82f);
-        float contrast = preset == 1 ? 1.02f : preset == 2 ? 1.10f : .94f,
-                brightness = preset == 1 ? 7 : preset == 2 ? -3 : 4;
-        ColorMatrix exposure =
-                new ColorMatrix(
-                        new float[] {
-                            contrast,
-                            0,
-                            0,
-                            0,
-                            brightness,
-                            0,
-                            contrast,
-                            0,
-                            0,
-                            brightness,
-                            0,
-                            0,
-                            contrast,
-                            0,
-                            brightness,
-                            0,
-                            0,
-                            0,
-                            1,
-                            0
-                        });
-        color.postConcat(exposure);
+        if (preset != 0) {
+            color.setSaturation(preset == 1 ? 1.08f : preset == 2 ? 1.16f : .82f);
+            float contrast = preset == 1 ? 1.02f : preset == 2 ? 1.10f : .94f,
+                    brightness = preset == 1 ? 7 : preset == 2 ? -3 : 4;
+            ColorMatrix exposure =
+                    new ColorMatrix(
+                            new float[] {
+                                contrast, 0, 0, 0, brightness,
+                                0, contrast, 0, 0, brightness,
+                                0, 0, contrast, 0, brightness,
+                                0, 0, 0, 1, 0
+                            });
+            color.postConcat(exposure);
+        }
+        if (sdrToHdr) {
+            ColorMatrix hdrVivid = new ColorMatrix();
+            hdrVivid.setSaturation(1.16f);
+            ColorMatrix hdrPunch =
+                    new ColorMatrix(
+                            new float[] {
+                                1.11f, 0, 0, 0, 4f,
+                                0, 1.11f, 0, 0, 4f,
+                                0, 0, 1.11f, 0, 4f,
+                                0, 0, 0, 1f, 0
+                            });
+            color.postConcat(hdrVivid);
+            color.postConcat(hdrPunch);
+        }
         Paint paint = new Paint();
         paint.setColorFilter(new ColorMatrixColorFilter(color));
         UiCompat.setLayerPaint(view, paint);

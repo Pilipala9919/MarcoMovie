@@ -505,19 +505,16 @@ final class MobileDownloads {
         } else {
             holder.addView(toolbar(tasks, p), new LinearLayout.LayoutParams(-1, -2));
             a.gap(holder, 10);
-            for (int i = tasks.size() - 1; i >= 0; i--) {
-                DownloadManager.Task task = tasks.get(i);
-                if (task.state != DownloadManager.DONE) addRow(item(task, p));
-            }
-            for (List<DownloadManager.Task> group : OfflineSeries.groups(tasks)) {
+            for (List<DownloadManager.Task> group : OfflineSeries.unifiedSeriesGroups(tasks)) {
                 if (group.size() == 1) {
                     addRow(item(group.get(0), p));
                     continue;
                 }
-                String key = OfflineSeries.id(group.get(0));
+                String key = OfflineSeries.mergedSeriesKey(group.get(0));
                 addRow(seriesHeader(group, key, p));
-                if (expanded.contains(key))
+                if (expanded.contains(key)) {
                     for (DownloadManager.Task task : group) addRow(item(task, p));
+                }
             }
             TextView where = a.text("保存位置：" + manager.folderPath(), 11.5f, p.textTertiary);
             where.setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(12));
@@ -577,6 +574,15 @@ final class MobileDownloads {
         int selectedInGroup = batchMode ? countSelectedInGroup(selectedIds, group) : 0;
         boolean groupAllSelected = batchMode && selectedInGroup == group.size();
         boolean groupPartial = batchMode && selectedInGroup > 0 && selectedInGroup < group.size();
+        int doneInGroup = 0;
+        int activeInGroup = 0;
+        int pausedOrFailedInGroup = 0;
+        for (DownloadManager.Task gt : group) {
+            if (gt.state == DownloadManager.DONE) doneInGroup++;
+            else if (gt.state == DownloadManager.RUNNING || gt.state == DownloadManager.WAITING)
+                activeInGroup++;
+            else pausedOrFailedInGroup++;
+        }
 
         LinearLayout row = a.row();
         row.setTag("download-series:" + key);
@@ -598,6 +604,17 @@ final class MobileDownloads {
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(title);
+        String statusSummary;
+        if (doneInGroup == group.size()) {
+            statusSummary = "已缓存 " + group.size() + " 集 · 自动按序连播";
+        } else {
+            StringBuilder sb = new StringBuilder();
+            sb.append("已缓存 ").append(doneInGroup).append('/').append(group.size()).append(" 集");
+            if (activeInGroup > 0) sb.append(" · 下载中 ").append(activeInGroup).append(" 集");
+            if (pausedOrFailedInGroup > 0)
+                sb.append(" · 待续 ").append(pausedOrFailedInGroup).append(" 集");
+            statusSummary = sb.toString();
+        }
         String detailText =
                 batchMode && selectedInGroup > 0
                         ? ("已选 "
@@ -606,15 +623,14 @@ final class MobileDownloads {
                                 + group.size()
                                 + " 集"
                                 + (first.line.isEmpty() ? "" : " · " + first.line))
-                        : ("已缓存 "
-                                + group.size()
-                                + " 集"
-                                + (first.line.isEmpty() ? "" : " · " + first.line));
+                        : (statusSummary + (first.line.isEmpty() ? "" : " · " + first.line));
         TextView detail =
                 a.text(
                         detailText,
                         12f,
-                        batchMode && selectedInGroup > 0 ? p.accent : p.textSecondary);
+                        (batchMode && selectedInGroup > 0) || activeInGroup > 0
+                                ? p.accent
+                                : p.textSecondary);
         detail.setSingleLine(true);
         detail.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(detail);
@@ -652,23 +668,42 @@ final class MobileDownloads {
                         rebuild();
                         return true;
                     });
-            LinearLayout start =
-                    pillButton(
-                            MobileIcons.IC_PLAY,
-                            "正序播放",
-                            p.accentOnFill,
-                            MobileTheme.accentPillBg(a, 999));
-            start.setOnClickListener(
-                    v -> {
-                        for (DownloadManager.Task task : group) {
-                            if (!task.path.isEmpty() && new File(task.path).isFile()) {
-                                play(a, task);
-                                return;
+            if (doneInGroup > 0) {
+                LinearLayout start =
+                        pillButton(
+                                MobileIcons.IC_PLAY,
+                                "正序播放",
+                                p.accentOnFill,
+                                MobileTheme.accentPillBg(a, 999));
+                start.setOnClickListener(
+                        v -> {
+                            for (DownloadManager.Task task : group) {
+                                if (task.state == DownloadManager.DONE
+                                        && !task.path.isEmpty()
+                                        && new File(task.path).isFile()) {
+                                    play(a, task);
+                                    return;
+                                }
                             }
-                        }
-                        a.toast("下载文件不存在，可能已被删除");
-                    });
-            row.addView(start, new LinearLayout.LayoutParams(-2, -2));
+                            a.toast("下载文件不存在，可能已被删除");
+                        });
+                row.addView(start, new LinearLayout.LayoutParams(-2, -2));
+            } else if (pausedOrFailedInGroup > 0) {
+                LinearLayout resumeGroup =
+                        pillButton(
+                                MobileIcons.IC_PLAY,
+                                "继续缓存",
+                                p.accent,
+                                MobileTheme.pillBg(a, true, 999));
+                resumeGroup.setOnClickListener(
+                        v -> {
+                            List<String> ids = new ArrayList<>(group.size());
+                            for (DownloadManager.Task gt : group) ids.add(gt.id);
+                            manager.resumeBatch(ids);
+                            rebuild();
+                        });
+                row.addView(resumeGroup, new LinearLayout.LayoutParams(-2, -2));
+            }
         }
         return row;
     }
@@ -1234,15 +1269,23 @@ final class MobileDownloads {
         Cms.Episode targetEpisode = null;
 
         List<DownloadManager.Task> snapshot = DownloadManager.get(a).snapshot();
-        List<DownloadManager.Task> siblings = OfflineSeries.queue(snapshot, t);
+        List<DownloadManager.Task> siblings = OfflineSeries.playableSeriesQueue(snapshot, t);
+        boolean allShareLegacyId = true;
         for (DownloadManager.Task sib : siblings) {
             File sf = new File(sib.path);
             if (!sf.isFile()) continue;
+            if (!bookmarkId.equals(downloadBookmarkId(sib))) {
+                allShareLegacyId = false;
+            }
             Cms.Episode ep = buildDownloadEpisode(sib, sf);
             localLine.episodes.add(ep);
             if (sib.id != null && sib.id.equals(t.id)) {
                 targetEpisode = ep;
             }
+        }
+        if (!allShareLegacyId && localLine.episodes.size() > 1) {
+            String mergedKey = OfflineSeries.mergedSeriesKey(t);
+            if (!mergedKey.isEmpty()) bookmarkId = mergedKey;
         }
         if (targetEpisode == null) {
             targetEpisode = buildDownloadEpisode(t, file);

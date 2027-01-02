@@ -250,12 +250,18 @@ final class IntroSkipEvaluator {
                 return Decision.seek(targetMs, "已自动跳过片头 (" + manualIntroSec + "s)");
             }
         } else if (!communityIntroBlocked && !communityIntros.isEmpty()) {
+            long maxValidIntroStartMs =
+                    durMs >= 15L * 60_000L
+                            ? Math.min(12L * 60_000L, (durMs * 35L) / 100L)
+                            : (durMs / 2L);
             for (int i = 0; i < communityIntros.size(); i++) {
                 if (appliedIntroIndices.contains(i)) continue;
                 TmdbService.TimeRange r = communityIntros.get(i);
                 if (r == null
                         || r.startMs < 0L
+                        || r.startMs > maxValidIntroStartMs
                         || r.endMs <= r.startMs + 1000L
+                        || (r.endMs - r.startMs) > 240_000L
                         || r.endMs >= introCeilingMs) continue;
                 // Only skip once playback has entered [startMs, endMs), preserving cold opens.
                 if (posMs >= r.startMs && posMs < r.endMs - 500L) {

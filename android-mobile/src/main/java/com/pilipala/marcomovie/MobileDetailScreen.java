@@ -4436,6 +4436,92 @@ final class MobileDetailScreen {
      * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4} / {@code [LIBVIO]求婚大作战日版02}. Returns {@code -1}
      * for previews/extras.
      */
+    static int extractIntrinsicEpisodeNumber(Cms.Episode ep, String workTitle) {
+        if (ep == null || ep.name == null) return -1;
+        String label = ep.name.trim();
+        if (label.isEmpty() || STILL_EP_SKIP_PATTERN.matcher(label).matches()) return -1;
+        for (Pattern pat :
+                new Pattern[] {
+                    STILL_EP_CN_PATTERN, STILL_EP_LATIN_PATTERN, STILL_EP_BARE_PATTERN
+                }) {
+            Matcher m = pat.matcher(label);
+            if (m.matches()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m.group(1), 0);
+                if (n > 0) return n;
+            }
+        }
+        for (Pattern pat :
+                new Pattern[] {
+                    STILL_EP_EMBED_SEASON_EP, STILL_EP_EMBED_CN, STILL_EP_EMBED_EP
+                }) {
+            Matcher m = pat.matcher(label);
+            if (m.find()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m.group(1), 0);
+                if (n > 0) return n;
+            }
+        }
+        String stripped = STILL_EP_MEDIA_EXT.matcher(label).replaceFirst("").trim();
+        int trailingEp = EpisodeNameCleaner.extractTrailingEpisodeNumber(stripped, workTitle);
+        return trailingEp > 0 ? trailingEp : -1;
+    }
+
+    /**
+     * Normalizes each multi-episode line into natural ascending {@code (season, episode)} order
+     * when episodes arrive unsorted from netdisk/CMS directories, keeping unnumbered trailers/SPs
+     * stably at the tail so default ascending display and the {@code ↑↓} toggle are deterministic.
+     */
+    static void normalizeVideoLinesEpisodeOrder(Cms.Video video) {
+        if (video == null || video.lines == null || video.lines.isEmpty()) return;
+        final String workTitle = video.title == null ? "" : video.title;
+        for (Cms.Line line : video.lines) {
+            if (line == null || line.episodes == null || line.episodes.size() < 2) continue;
+            final int n = line.episodes.size();
+            final long[] sortKeys = new long[n];
+            int parsedCount = 0;
+            java.util.Set<Long> distinctKeys = new java.util.HashSet<>();
+            boolean alreadySorted = true;
+            long prevKey = Long.MIN_VALUE;
+            for (int i = 0; i < n; i++) {
+                Cms.Episode ep = line.episodes.get(i);
+                int epNum = extractIntrinsicEpisodeNumber(ep, workTitle);
+                long key;
+                if (epNum > 0) {
+                    EpisodeNameCleaner.CleanedEpisode ce =
+                            EpisodeNameCleaner.clean(
+                                    ep != null ? ep.name : "", workTitle, epNum);
+                    int season = ce.seasonNumber > 0 ? ce.seasonNumber : 1;
+                    key = ((long) season << 32) | (epNum & 0xFFFFFFFFL);
+                    parsedCount++;
+                    distinctKeys.add(key);
+                } else {
+                    key = Long.MAX_VALUE;
+                }
+                sortKeys[i] = key;
+                if (key < prevKey) {
+                    alreadySorted = false;
+                }
+                prevKey = key;
+            }
+            if (alreadySorted || parsedCount < 2 || distinctKeys.size() < 2 || parsedCount * 2 < n) {
+                continue;
+            }
+            Integer[] indices = new Integer[n];
+            for (int i = 0; i < n; i++) indices[i] = i;
+            java.util.Arrays.sort(
+                    indices,
+                    (ia, ib) -> {
+                        int cmp = Long.compare(sortKeys[ia], sortKeys[ib]);
+                        return cmp != 0 ? cmp : Integer.compare(ia, ib);
+                    });
+            List<Cms.Episode> sorted = new ArrayList<>(n);
+            for (int idx : indices) {
+                sorted.add(line.episodes.get(idx));
+            }
+            line.episodes.clear();
+            line.episodes.addAll(sorted);
+        }
+    }
+
     static int resolveEpisodeNumberForStill(Cms.Episode ep, int posIdx, int offset) {
         return resolveEpisodeNumberForStill(ep, posIdx, offset, "");
     }
@@ -4443,44 +4529,9 @@ final class MobileDetailScreen {
     static int resolveEpisodeNumberForStill(
             Cms.Episode ep, int posIdx, int offset, String workTitle) {
         String label = ep != null && ep.name != null ? ep.name.trim() : "";
-        if (!label.isEmpty()) {
-            if (STILL_EP_SKIP_PATTERN.matcher(label).matches()) return -1;
-            Matcher m1 = STILL_EP_CN_PATTERN.matcher(label);
-            if (m1.matches()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m1.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            Matcher m2 = STILL_EP_LATIN_PATTERN.matcher(label);
-            if (m2.matches()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m2.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            Matcher m3 = STILL_EP_BARE_PATTERN.matcher(label);
-            if (m3.matches()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m3.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            Matcher m4 = STILL_EP_EMBED_SEASON_EP.matcher(label);
-            if (m4.find()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m4.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            Matcher m5 = STILL_EP_EMBED_CN.matcher(label);
-            if (m5.find()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m5.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            Matcher m6 = STILL_EP_EMBED_EP.matcher(label);
-            if (m6.find()) {
-                int n = EpisodeNameCleaner.parseChineseInt(m6.group(1), 0);
-                if (n > 0) return Math.max(1, n + offset);
-            }
-            String stripped = STILL_EP_MEDIA_EXT.matcher(label).replaceFirst("").trim();
-            int trailingEp = EpisodeNameCleaner.extractTrailingEpisodeNumber(stripped, workTitle);
-            if (trailingEp > 0) {
-                return Math.max(1, trailingEp + offset);
-            }
-        }
+        if (!label.isEmpty() && STILL_EP_SKIP_PATTERN.matcher(label).matches()) return -1;
+        int intrinsic = extractIntrinsicEpisodeNumber(ep, workTitle);
+        if (intrinsic > 0) return Math.max(1, intrinsic + offset);
         return Math.max(1, posIdx + 1 + offset);
     }
 
@@ -4784,6 +4835,10 @@ final class MobileDetailScreen {
 
     static void show(MainActivity a, Cms.Site s, Cms.Video listing, Cms.Video ready) {
         if (a.redirectListing(s, listing)) return;
+        normalizeVideoLinesEpisodeOrder(listing);
+        if (ready != null && ready != listing) {
+            normalizeVideoLinesEpisodeOrder(ready);
+        }
 
         a.clearPlaybackLoading();
         a.cancelArtwork();
@@ -6165,6 +6220,7 @@ final class MobileDetailScreen {
                             v.description = fallbackDesc;
                         }
                     }
+                    normalizeVideoLinesEpisodeOrder(v);
                     activeVideoRef[0] = v;
                     syncFavStyle.run();
                     final Runnable refreshBinding =
@@ -6534,7 +6590,8 @@ final class MobileDetailScreen {
                                 List<MobileCastAvatarService.CastMember> seedNow =
                                         MobileCastAvatarService.buildCombinedSeedCast(
                                                 rawDir, rawActor, tmdbSnap);
-                                if (!seedNow.isEmpty() && castRow.getChildCount() == 0) {
+                                if (!seedNow.isEmpty()
+                                        && (castRow.getChildCount() == 0 || !tmdbSnap.isEmpty())) {
                                     renderStadiumCastNameplates(
                                             a, p, castScroll, castRow, seedNow, curSite, v);
                                 }
@@ -9030,6 +9087,7 @@ final class MobileDetailScreen {
             Map<Integer, Cms.Video> discoveredSeasons,
             Map<Integer, String> discoveredLabels) {
         if (video == null || video.lines == null || video.lines.isEmpty()) return;
+        normalizeVideoLinesEpisodeOrder(video);
         final int safeLineIdx = Math.max(0, Math.min(lineIndex, video.lines.size() - 1));
         final Cms.Line line = video.lines.get(safeLineIdx);
         final int total = line.episodes.size();
@@ -10181,10 +10239,19 @@ final class MobileDetailScreen {
                 final int posIdx = descending ? (total - 1 - i) : i;
                 final Cms.Episode ep = line.episodes.get(posIdx);
                 boolean isCurrent = posIdx == activeEpIdx;
+                int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset, video.title);
+                int shownEpNum = stillEpNum > 0 ? stillEpNum : (posIdx + 1);
                 EpisodeDisplay disp =
                         parseEpisodeDisplay(
-                                ep.name, posIdx + 1, renderAiUnlocked, renderStoredCleanMode);
-                String eBadgeText = "E" + String.format(Locale.US, "%02d", posIdx + 1);
+                                ep.name, shownEpNum, renderAiUnlocked, renderStoredCleanMode);
+                String eBadgeText =
+                        stillEpNum > 0
+                                ? ("E" + String.format(Locale.US, "%02d", stillEpNum))
+                                : (disp.cleanTitle != null
+                                                && !disp.cleanTitle.isEmpty()
+                                                && disp.cleanTitle.length() <= 4
+                                        ? disp.cleanTitle
+                                        : ("E" + String.format(Locale.US, "%02d", posIdx + 1)));
 
                 LinearLayout cardWrap = a.vertical();
                 cardWrap.setTag("ep-card:" + line.name + ":" + posIdx);
@@ -10262,7 +10329,6 @@ final class MobileDetailScreen {
                 frame.setBackground(MobileTheme.subtleBg(a, 12));
                 frame.setClipToOutline(true);
 
-                int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset, video.title);
                 EpisodeStillCropView stillImg = new EpisodeStillCropView(a, posIdx, stillEpNum);
                 frame.addView(stillImg, new FrameLayout.LayoutParams(-1, -1));
                 String epStillUrl =
@@ -10372,7 +10438,7 @@ final class MobileDetailScreen {
                                 ? disp.cleanTitle
                                 : (disp.cleanTitle.startsWith("第")
                                         ? disp.cleanTitle
-                                        : "第 " + (posIdx + 1) + " 集 · " + disp.cleanTitle);
+                                        : "第 " + shownEpNum + " 集 · " + disp.cleanTitle);
                 TextView headlineTv =
                         a.text(
                                 fallbackHeadline,
@@ -11649,12 +11715,15 @@ final class MobileDetailScreen {
             final boolean renderAiUnlocked,
             final int renderStoredCleanMode,
             final EpisodeSelectionState selectionState) {
+        int intrinsicEpNum = extractIntrinsicEpisodeNumber(ep, video != null ? video.title : "");
+        int shownTileEpNum = intrinsicEpNum > 0 ? intrinsicEpNum : (posIdx + 1);
         EpisodeDisplay disp =
-                parseEpisodeDisplay(ep.name, posIdx + 1, renderAiUnlocked, renderStoredCleanMode);
+                parseEpisodeDisplay(
+                        ep.name, shownTileEpNum, renderAiUnlocked, renderStoredCleanMode);
         String tileText =
                 (disp.cleanTitle != null && disp.cleanTitle.length() <= 7)
                         ? disp.cleanTitle
-                        : ("第" + (posIdx + 1) + "集");
+                        : ("第" + shownTileEpNum + "集");
         TextView tile = a.text(tileText, 12.5f, isCurrent ? p.accentOnFill : DETAIL_INK_PRIMARY);
         tile.setTag("ep-card:" + line.name + ":" + posIdx);
         tile.setTypeface(null, Typeface.BOLD);
@@ -11706,9 +11775,10 @@ final class MobileDetailScreen {
             final boolean renderAiUnlocked,
             final int renderStoredCleanMode,
             final EpisodeSelectionState selectionState) {
-        EpisodeDisplay disp =
-                parseEpisodeDisplay(ep.name, posIdx + 1, renderAiUnlocked, renderStoredCleanMode);
         int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset, video.title);
+        int shownEpNum = stillEpNum > 0 ? stillEpNum : (posIdx + 1);
+        EpisodeDisplay disp =
+                parseEpisodeDisplay(ep.name, shownEpNum, renderAiUnlocked, renderStoredCleanMode);
 
         LinearLayout itemBox = verticalCell ? a.vertical() : a.row();
         itemBox.setTag("ep-card:" + line.name + ":" + posIdx);
@@ -11760,7 +11830,13 @@ final class MobileDetailScreen {
         ePill.setBackground(isCurrent ? MobileTheme.accentPillBg(a, 5) : a.bg(0xB80A0B0E, 5));
         TextView badge =
                 a.text(
-                        "E" + String.format(Locale.US, "%02d", posIdx + 1),
+                        stillEpNum > 0
+                                ? ("E" + String.format(Locale.US, "%02d", stillEpNum))
+                                : (disp.cleanTitle != null
+                                                && !disp.cleanTitle.isEmpty()
+                                                && disp.cleanTitle.length() <= 4
+                                        ? disp.cleanTitle
+                                        : ("E" + String.format(Locale.US, "%02d", posIdx + 1))),
                         9.8f,
                         isCurrent ? p.accentOnFill : Color.WHITE);
         badge.setTypeface(null, Typeface.BOLD);
@@ -11784,7 +11860,7 @@ final class MobileDetailScreen {
         String fallbackHeadline =
                 disp.cleanTitle.startsWith("第")
                         ? disp.cleanTitle
-                        : ("第 " + (posIdx + 1) + " 集 · " + disp.cleanTitle);
+                        : ("第 " + shownEpNum + " 集 · " + disp.cleanTitle);
         String headline =
                 resolveEpisodeDisplayTitle(
                         stillEpNum,

@@ -1486,6 +1486,7 @@ final class SourceController {
                                     video.id = reqId;
                                 }
                                 PlaybackLineRules.applyToVideo(a, site, video);
+                                MobileDetailScreen.normalizeVideoLinesEpisodeOrder(video);
                                 if (!timing.cached
                                         && !expandedViaPush
                                         && !site.isNetdiskSite()
@@ -1711,10 +1712,19 @@ final class SourceController {
         }
         if (pendingConfigRefreshOnFocus) {
             pendingConfigRefreshOnFocus = false;
-            if (!a.privateMode) {
-                NetdiskCookieSync.syncAllSourcesAsync(a, false, null);
-            }
-            a.ui.postDelayed(() -> refreshCurrentConfigCategory(a, null), 260);
+            a.ui.postDelayed(
+                    () -> {
+                        if (a.isFinishing()) return;
+                        if (!a.hasWindowFocus() || PluginDialogStyler.hasVisiblePluginDialog(a)) {
+                            pendingConfigRefreshOnFocus = true;
+                            return;
+                        }
+                        if (!a.privateMode) {
+                            NetdiskCookieSync.syncAllSourcesAsync(a, false, null);
+                        }
+                        refreshCurrentConfigCategory(a, null);
+                    },
+                    650);
         }
     }
 
@@ -1782,7 +1792,9 @@ final class SourceController {
                                             () -> {
                                                 if (a.isFinishing() || ticket != a.generation)
                                                     return;
-                                                if (!a.hasWindowFocus()) {
+                                                if (!a.hasWindowFocus()
+                                                        || PluginDialogStyler
+                                                                .hasVisiblePluginDialog(a)) {
                                                     pendingConfigRefreshOnFocus = true;
                                                 } else {
                                                     refreshCurrentConfigCategory(a, site);

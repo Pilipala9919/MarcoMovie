@@ -1161,6 +1161,37 @@ final class MobileHomePage {
             renderFixtureHome(shell, container, sQaFixtureSite, sQaFixtureVideos);
             return;
         }
+        int contentMode =
+                Prefs.clampAppContentMode(
+                        a.mobilePrefs()
+                                .getInt(Prefs.APP_CONTENT_MODE, Prefs.CONTENT_MODE_SUBSCRIPTION));
+        if (contentMode == Prefs.CONTENT_MODE_LIBRARY) {
+            List<Cms.Site> libSites = MobileRootShell.collectMediaLibrarySites(a);
+            if (libSites.isEmpty()) {
+                renderMediaLibraryEmptyHub(shell, container);
+                return;
+            }
+            Cms.Site chosenLib =
+                    MobileRootShell.isMediaLibrarySite(shell.activeSite)
+                            ? shell.activeSite
+                            : libSites.get(0);
+            shell.activeSite = chosenLib;
+            renderSourceHome(shell, container, chosenLib);
+            return;
+        }
+        if (shell.activeSite != null
+                && MobileRootShell.isMediaLibrarySite(shell.activeSite)
+                && a.config != null
+                && a.config.sites != null) {
+            for (Cms.Site cand : a.config.sites) {
+                if (cand != null
+                        && !MobileRootShell.isMediaLibrarySite(cand)
+                        && a.available(cand)) {
+                    shell.activeSite = cand;
+                    break;
+                }
+            }
+        }
         if (a.config == null || shell.activeSite == null) {
             String skipped =
                     a.prefs != null ? a.prefs.getString(Prefs.RECOVERED_SKIP_SITE, "") : "";
@@ -5870,6 +5901,119 @@ final class MobileHomePage {
      * MobileCuratedSection}) + smart clipboard import prompt & top-right {@code + 导入片源} CTA.
      * Tapping any item opens {@link MobileDetailScreen}, which clearly prompts to add resources.
      */
+    private static void renderMediaLibraryEmptyHub(
+            final MobileRootShell shell, final FrameLayout container) {
+        final MainActivity a = shell.a;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        FrameLayout page = new FrameLayout(a);
+        page.setTag("mobile-media-library-hub");
+        container.addView(page, new FrameLayout.LayoutParams(-1, -1));
+
+        final boolean classicStyle = shell.isClassicChromeStyle();
+        if (!classicStyle) {
+            shell.setTopBarBrandHub(
+                    shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+            shell.setStatusBarVeilAlpha(1f);
+        }
+
+        ScrollView sv = new ScrollView(a);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setClipToPadding(false);
+        int topPad =
+                classicStyle
+                        ? (shell.getTopDockClearancePx() + a.dp(60))
+                        : (shell.getPersistentTopBarHeightPx() + a.dp(14));
+        int bottomPad =
+                classicStyle
+                        ? (shell.getBottomDockClearancePx() + a.dp(28))
+                        : (a.navigationBarHeight() + a.dp(116));
+        int padH = resolveHomeHorizontalPadPx(a, shell);
+        LinearLayout body = a.vertical();
+        body.setPadding(padH, topPad, padH, bottomPad);
+        sv.addView(body, new ScrollView.LayoutParams(-1, -2));
+        page.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        if (classicStyle) {
+            mountClassicFloatingTopBar(shell, page, p, false);
+        }
+
+        LinearLayout heroCard = a.vertical();
+        heroCard.setPadding(a.dp(18), a.dp(18), a.dp(18), a.dp(18));
+        heroCard.setBackground(MobileTheme.cardBg(a, 20));
+        LinearLayout headRow = a.row();
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout badge = MobileIcons.badge(a, MobileIcons.IC_FOLDER, p.accent, 42, 21);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(42), a.dp(42));
+        blp.rightMargin = a.dp(12);
+        headRow.addView(badge, blp);
+        LinearLayout titleCol = a.vertical();
+        TextView t = a.text("资源库模式 · 智能海报墙", 17f, p.textPrimary);
+        t.setTypeface(null, Typeface.BOLD);
+        titleCol.addView(t);
+        TextView sub =
+                a.text(
+                        "挂载 OpenList / AList（夸克、阿里、百度等网盘）或连接 Emby，自动刮削封面、评分与剧集简介，呈现原生海报墙。",
+                        12.5f,
+                        p.textSecondary);
+        sub.setLineSpacing(a.dp(2.5f), 1f);
+        sub.setPadding(0, a.dp(3), 0, 0);
+        titleCol.addView(sub);
+        headRow.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        heroCard.addView(headRow, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(heroCard, 14);
+
+        TextView mountOpenListBtn = a.text("＋ 挂载 OpenList / AList（夸克网盘海报墙）", 14f, p.accentOnFill);
+        mountOpenListBtn.setTypeface(null, Typeface.BOLD);
+        mountOpenListBtn.setGravity(Gravity.CENTER);
+        mountOpenListBtn.setBackground(MobileTheme.accentPillBg(a, 14));
+        MobileMotion.bindPress(mountOpenListBtn, 0.96f);
+        mountOpenListBtn.setOnClickListener(
+                v -> AlistAccounts.openManager(a, () -> shell.switchTab(MobileRootShell.TAB_HOME, true)));
+        heroCard.addView(mountOpenListBtn, new LinearLayout.LayoutParams(-1, a.dp(44)));
+        a.gap(heroCard, 9);
+
+        LinearLayout secondActions = a.row();
+        TextView embyBtn = a.text("＋ 连接 Emby 媒体库", 13f, p.textPrimary);
+        embyBtn.setTypeface(null, Typeface.BOLD);
+        embyBtn.setGravity(Gravity.CENTER);
+        embyBtn.setBackground(MobileTheme.pillBg(a, false, 13));
+        MobileMotion.bindPress(embyBtn, 0.96f);
+        embyBtn.setOnClickListener(
+                v ->
+                        MobileEmbyAccounts.connect(
+                                a,
+                                site ->
+                                        a.ui.post(
+                                                () ->
+                                                        shell.switchTab(
+                                                                MobileRootShell.TAB_HOME, true))));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
+        elp.rightMargin = a.dp(8);
+        secondActions.addView(embyBtn, elp);
+
+        TextView driveBtn = a.text("个人网盘 / 离线缓存", 13f, p.textPrimary);
+        driveBtn.setTypeface(null, Typeface.BOLD);
+        driveBtn.setGravity(Gravity.CENTER);
+        driveBtn.setBackground(MobileTheme.pillBg(a, false, 13));
+        MobileMotion.bindPress(driveBtn, 0.96f);
+        driveBtn.setOnClickListener(
+                v -> MobileWalletCardDeck.show(a, MobileWalletCardDeck.TAB_NETDISK));
+        secondActions.addView(driveBtn, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
+        heroCard.addView(secondActions, new LinearLayout.LayoutParams(-1, -2));
+
+        body.addView(heroCard, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(body, 14);
+
+        TextView switchBackBtn = a.text("切换回订阅源模式（长按底栏设置键也可随时切换）", 12.5f, p.accent);
+        switchBackBtn.setTypeface(null, Typeface.BOLD);
+        switchBackBtn.setGravity(Gravity.CENTER);
+        switchBackBtn.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        switchBackBtn.setBackground(MobileTheme.subtleBg(a, 14));
+        MobileMotion.bindPress(switchBackBtn, 0.96f);
+        switchBackBtn.setOnClickListener(
+                v -> shell.switchAppContentMode(Prefs.CONTENT_MODE_SUBSCRIPTION));
+        body.addView(switchBackBtn, new LinearLayout.LayoutParams(-1, -2));
+    }
+
     private static void renderCuratedDiscoveryHome(
             final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;

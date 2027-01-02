@@ -1042,10 +1042,15 @@ final class PluginDialogStyler {
 
     private static View findDismissButton(View v, int depth) {
         if (v == null || depth > 12) return null;
-        if (v instanceof Button && !isPluginToggleWidget(v) && v.getVisibility() == View.VISIBLE) {
+        if (v instanceof TextView
+                && !(v instanceof EditText)
+                && !isPluginToggleWidget(v)
+                && v.getVisibility() == View.VISIBLE) {
             int id = v.getId();
             String label = textOf((TextView) v);
-            if (id == android.R.id.button2 || isCancelLabel(label)) {
+            boolean interactive =
+                    v instanceof Button || v.hasOnClickListeners() || v.isClickable();
+            if (id == android.R.id.button2 || (interactive && isCancelLabel(label))) {
                 return v;
             }
         }
@@ -1336,6 +1341,12 @@ final class PluginDialogStyler {
                     || wlp.dimAmount < minDim) {
                 wlp.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND;
                 wlp.dimAmount = targetDim;
+                changed = true;
+            }
+            if (!tv
+                    && (wlp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0
+                    && (wlp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) {
+                wlp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
                 changed = true;
             }
             if (changed) {
@@ -1652,6 +1663,7 @@ final class PluginDialogStyler {
             final int depth,
             final int alertChildPadH) {
         if (v == null || depth > 16) return;
+        ensureMobileTouchResponsive(a, v);
 
         String resName = resourceEntryName(v);
         if ("titleDividerNoCustom".equals(resName)
@@ -2828,8 +2840,68 @@ final class PluginDialogStyler {
             }
         }
 
-        if (accountBtn instanceof Button) applySpiderDriveAccountButton(a, (Button) accountBtn);
-        if (statusBtn instanceof Button) applySpiderDriveStatusPill(a, (Button) statusBtn);
+        ensureMobileTouchResponsive(a, row);
+        ensureMobileTouchResponsive(a, accountBtn);
+        if (statusBtn != null) ensureMobileTouchResponsive(a, statusBtn);
+        applySpiderDriveAccountButton(a, accountBtn);
+        if (statusBtn != null) applySpiderDriveStatusPill(a, statusBtn);
+    }
+
+    private static final Set<View> TOUCH_BRIDGED_VIEWS =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+
+    /**
+     * TV spider dialogs (Pan.java, Wex, OK, PG) frequently mark clickable TextViews/rows {@code
+     * focusableInTouchMode = true} or bind D-pad {@code OnKeyListener}s without click listeners. On
+     * mobile touchscreens {@code focusableInTouchMode = true} swallows the first tap to move focus
+     * instead of firing {@code performClick()}. Clearing touch-mode focusability on non-input views
+     * makes every button and drive pill respond on the very first tap.
+     */
+    private static void ensureMobileTouchResponsive(MainActivity a, View v) {
+        if (a == null
+                || v == null
+                || a.isTvDevice()
+                || v instanceof EditText
+                || v instanceof android.webkit.WebView
+                || v instanceof android.widget.AbsListView
+                || v instanceof Spinner) {
+            return;
+        }
+        if (v.isFocusableInTouchMode()) {
+            v.setFocusableInTouchMode(false);
+        }
+        if (!v.hasOnClickListeners()
+                && !(v instanceof ViewGroup && !(v instanceof LinearLayout))
+                && TOUCH_BRIDGED_VIEWS.add(v)
+                && hasAttachedOnKeyListener(v)) {
+            v.setClickable(true);
+            v.setOnClickListener(
+                    clicked -> {
+                        try {
+                            clicked.dispatchKeyEvent(
+                                    new KeyEvent(
+                                            KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER));
+                            clicked.dispatchKeyEvent(
+                                    new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER));
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        }
+    }
+
+    private static boolean hasAttachedOnKeyListener(View v) {
+        if (v == null) return false;
+        try {
+            Field liField = View.class.getDeclaredField("mListenerInfo");
+            liField.setAccessible(true);
+            Object li = liField.get(v);
+            if (li == null) return false;
+            Field klField = li.getClass().getDeclaredField("mOnKeyListener");
+            klField.setAccessible(true);
+            return klField.get(li) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void refreshSpiderButtonStates(MainActivity a, ViewGroup root) {
@@ -3138,7 +3210,7 @@ final class PluginDialogStyler {
                 && stateKey.equals(((StyledSpiderButtonBg) existing).appliedKey);
     }
 
-    private static void applySpiderDriveAccountButton(MainActivity a, Button btn) {
+    private static void applySpiderDriveAccountButton(MainActivity a, TextView btn) {
         String label = textOf(btn);
         boolean tv = a.isTvDevice();
         MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
@@ -3181,7 +3253,7 @@ final class PluginDialogStyler {
         btn.setBackground(bg);
     }
 
-    private static void applySpiderDriveStatusPill(MainActivity a, Button btn) {
+    private static void applySpiderDriveStatusPill(MainActivity a, TextView btn) {
         String label = textOf(btn);
         boolean tv = a.isTvDevice();
         MobileTheme.Palette mp = tv ? null : MobileTheme.of(a);
@@ -3500,6 +3572,18 @@ final class PluginDialogStyler {
             return;
         }
         String label = textOf(tv);
+        if (!isTv
+                && !inHorizontalRow
+                && !label.isEmpty()
+                && label.length() <= 14
+                && (tv.hasOnClickListeners() || tv.isClickable())
+                && (isCancelLabel(label) || isPrimaryActionLabel(label))) {
+            tv.setMinHeight(a.dp(38));
+            tv.setMinimumHeight(a.dp(38));
+            tv.setPadding(a.dp(18), a.dp(6), a.dp(18), a.dp(6));
+            applyIosActionCapsuleStyle(a, tv, isPrimaryActionLabel(label) && !isCancelLabel(label));
+            return;
+        }
         boolean isChevron = isChevronLabel(label);
         if (!isTv) {
             if (tv.getId() == android.R.id.message) {

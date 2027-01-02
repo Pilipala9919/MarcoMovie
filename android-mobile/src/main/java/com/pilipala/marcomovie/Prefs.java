@@ -224,6 +224,12 @@ final class Prefs {
     static final String WALLET_SPREAD_MODE = "wallet_spread_mode";
     static final String WALLET_SPREAD_PERMILLE = "wallet_spread_permille";
     static final String MOTION_INTERPOLATION_MODE = "motion_interpolation_mode";
+    static final String HDR_BRIGHT_BOOST = "hdr_bright_boost";
+    static final String SDR_TO_HDR_ENABLED = "sdr_to_hdr_enabled";
+    static final String DOLBY_TRANSCODE_COLOR_FIX = "dolby_transcode_color_fix";
+    static final String APP_CONTENT_MODE = "app_content_mode";
+    static final int CONTENT_MODE_SUBSCRIPTION = 0;
+    static final int CONTENT_MODE_LIBRARY = 1;
     static final String DETAIL_RATING_DOUBAN = "detail_rating_douban";
     static final String DETAIL_RATING_TMDB = "detail_rating_tmdb";
     static final String DETAIL_RATING_MDBLIST = "detail_rating_mdblist";
@@ -395,6 +401,10 @@ final class Prefs {
         WALLET_SPREAD_MODE,
         WALLET_SPREAD_PERMILLE,
         MOTION_INTERPOLATION_MODE,
+        HDR_BRIGHT_BOOST,
+        SDR_TO_HDR_ENABLED,
+        DOLBY_TRANSCODE_COLOR_FIX,
+        APP_CONTENT_MODE,
         DETAIL_RATING_DOUBAN,
         DETAIL_RATING_TMDB,
         DETAIL_RATING_MDBLIST,
@@ -458,6 +468,9 @@ final class Prefs {
                                     DETAIL_RATING_TMDB,
                                     DETAIL_RATING_MDBLIST,
                                     DETAIL_RATING_RT,
+                                    HDR_BRIGHT_BOOST,
+                                    SDR_TO_HDR_ENABLED,
+                                    DOLBY_TRANSCODE_COLOR_FIX,
                                     GO_SERVICE_ENABLED,
                                     GO_SERVICE_SILENT_TOAST)));
 
@@ -481,6 +494,8 @@ final class Prefs {
                                     "danmaku-tool",
                                     "skip-intro-tool",
                                     "skip-outro-tool",
+                                    "set-intro",
+                                    "set-outro",
                                     "repeat-tool",
                                     "pip-tool",
                                     "external-player",
@@ -561,6 +576,7 @@ final class Prefs {
         mr.put(TABLET_DOCK_POSITION, new int[] {0, 4});
         mr.put(ACCENT_PRESET, new int[] {0, 7});
         mr.put(HOME_MODE, new int[] {0, 1});
+        mr.put(APP_CONTENT_MODE, new int[] {0, 1});
         mr.put(DETAIL_TAP_MODE, new int[] {0, 2});
         mr.put(EPISODE_CLEAN_MODE, new int[] {0, 2});
         mr.put(VERTICAL_SWIPE_EPISODE, new int[] {0, 2});
@@ -629,6 +645,10 @@ final class Prefs {
             default:
                 return "已关闭";
         }
+    }
+
+    static int clampAppContentMode(int mode) {
+        return mode == CONTENT_MODE_LIBRARY ? CONTENT_MODE_LIBRARY : CONTENT_MODE_SUBSCRIPTION;
     }
 
     static int clampRgb24(int rgb) {
