@@ -413,6 +413,7 @@ jobs:
           BUILD_NUM=$(python3 -c "import json; print(json.load(open('edition-versions.json'))['macos']['buildNumber'])")
           flutter build macos --release --build-name="$VERSION" --build-number="$BUILD_NUM"
           APP=$(find "$PWD/build/macos/Build/Products/Release" -maxdepth 1 -name '*.app' -print -quit)
+          bash ../scripts/strip_macos_mdk_homebrew_rpaths.sh "$APP"
           python3 ../scripts/prepare_catpaw_runtime.py --platform macos --destination "$APP/Contents/Frameworks/node"
           # Sign ancillary files under Contents/Frameworks/node as subcomponents, keep node/bin/node signed
           # with its app-sandbox + inherit entitlements, and re-sign only the outer .app bundle with

@@ -2234,6 +2234,7 @@ final class MarcoPlayerController: ObservableObject {
   private var hasAttemptedDirectFallbackForCurrentLoad: Bool = false
   private var hasAttemptedMpvFallbackToMdkForCurrentLoad: Bool = false
   private var userForcedBackendKind: MarcoPlayerBackendKind? = nil
+  private var mdkStartupWatchdogToken: Int = 0
 
   private var currentDisplayInfo = MarcoDisplayRefreshInfo(
     refreshRateHz: 60.0,
@@ -2650,6 +2651,31 @@ final class MarcoPlayerController: ObservableObject {
     displayInfo: MarcoDisplayRefreshInfo,
     shaderPaths: [String]
   ) {
+    // MDK can accept setMedia but never emit FILE_LOADED/prepared for a dead or
+    // HTTP-refused HLS source. Bound the fallback wait so playback always
+    // reaches a terminal state instead of spinning forever at 00:00 / 00:00.
+    mdkStartupWatchdogToken &+= 1
+    let mdkWatchdogToken = mdkStartupWatchdogToken
+    if backendKind == .mdkMetal {
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        guard let self = self,
+              !self.isTornDown,
+              self.backendKind == .mdkMetal,
+              self.mdkStartupWatchdogToken == mdkWatchdogToken,
+              !self.hasFirstFrame,
+              self.errorMessage == nil else { return }
+        self.mdkEngine?.stop()
+        self.isLoading = false
+        self.isBuffering = false
+        self.isPlaying = false
+        self.playbackClock.updatePlaybackState(isPlaying: false, isBuffering: false)
+        self.stopPlaybackMaintenanceTimer()
+        self.syncTimelinePublishingState()
+        self.wakeLock.setActive(false)
+        self.errorMessage = "片源打开失败：线路已失效、服务器拒绝访问或网络超时，请切换线路或片源"
+      }
+    }
     let resolvedAspect = MarcoAspectMode(rawValue: settings.defaultAspectMode) ?? .contain
     let resolvedPreset = MarcoAnime4kPreset(rawValue: settings.anime4kPreset) ?? .off
     let resolvedSpeed = resolution.isLive ? 1.0 : min(4.0, max(0.25, settings.playSpeed))
