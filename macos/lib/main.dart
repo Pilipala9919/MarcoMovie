@@ -36,9 +36,12 @@ Future<void> macosHeadlessCoreMain() async {
       fvp.registerWith(
         options: <String, dynamic>{
           'platforms': <String>['macos'],
-          'global': <String, dynamic>{
+          // fvp stores this value in Map<String, Object>?; a
+          // Map<String, dynamic> literal throws during registration and
+          // aborts MDK setup before global options are applied.
+          'global': <String, Object>{
             'log': 'warning',
-            'subtitle.fonts.file': '/System/Library/Fonts/PingFang.ttc',
+            'subtitle.fonts.file': '/System/Library/Fonts/Hiragino Sans GB.ttc',
           },
         },
       );
